@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       devices:
-        description: "机型：可填 1 个或多个，用英文逗号分隔（如 star_sg350h,zte_f7005mv3,zte_g7615 一次编 3 个）；填 all 表示全部。可选：star_sg350h(默认) / zte_zxslc-sr1010 / zte_zxslc-sr1010-max / cmdc_hx5-9salite / zte_f7005mv3 / zte_f7005tv3 / zte_f7015tv3 / zte_f7015uv3b / zte_f7615mv3 / zte_f7615mv30 / zte_f7615uv3b / zte_g7615 / zte_g7615av5 / zte_g7615v2 / zte_g7715v5 / skyworth_sk-d840n / skyworth_sk-d849n-cu"
-        required: true
+        description: "机型：可填 1 个或多个，用英文逗号分隔（如 star_sg350h,zte_f7005mv3,zte_g7615 一次编 3 个）；填 all 表示全部；留空则从 config_file 的机型行自动读取（my.config→star_sg350h，my-wifi.config→zte_g7615）。可选：star_sg350h / zte_zxslc-sr1010 / zte_zxslc-sr1010-max / cmdc_hx5-9salite / zte_f7005mv3 / zte_f7005tv3 / zte_f7015tv3 / zte_f7015uv3b / zte_f7615mv3 / zte_f7615mv30 / zte_f7615uv3b / zte_g7615 / zte_g7615av5 / zte_g7615v2 / zte_g7715v5 / skyworth_sk-d840n / skyworth_sk-d849n-cu"
+        required: false
         type: string
-        default: "star_sg350h"
+        default: ""
       config_file:
         description: "配置文件路径"
         required: true
@@ -47,9 +47,18 @@ jobs:
       - name: Parse device list
         id: parse
         env:
-          RAW: ${{ inputs.devices || 'star_sg350h' }}
+          RAW: ${{ inputs.devices }}
+          CONFIG_FILE: ${{ inputs.config_file || 'configs/my.config' }}
         run: |
           set -e
+          # devices 留空时，从所选 config 文件的机型行自动读取（实现"配置文件决定默认机型"）：
+          #   CONFIG_TARGET_zte_zx279133_DEVICE_xxx=y  或  CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_xxx=y
+          if [ -z "${RAW}" ]; then
+            RAW="$(grep -oE '^CONFIG_TARGET(_DEVICE)?_zte_zx279133_DEVICE_[A-Za-z0-9_-]+=y' "${CONFIG_FILE}" \
+                   | sed -E 's/^CONFIG_TARGET(_DEVICE)?_zte_zx279133_DEVICE_//; s/=y$//' | tr '\n' ' ' \
+                   | xargs)"
+            echo "=== devices 留空，从 ${CONFIG_FILE} 读取到机型：${RAW:-（无）} ==="
+          fi
           RAW="${RAW//,/ }"
           if [ "${RAW,,}" = "all" ]; then
             RAW="star_sg350h zte_zxslc-sr1010 zte_zxslc-sr1010-max cmdc_hx5-9salite zte_f7005mv3 zte_f7005tv3 zte_f7015tv3 zte_f7015uv3b zte_f7615mv3 zte_f7615mv30 zte_f7615uv3b zte_g7615 zte_g7615av5 zte_g7615v2 zte_g7715v5 skyworth_sk-d840n skyworth_sk-d849n-cu"
