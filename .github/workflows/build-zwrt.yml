@@ -51,15 +51,19 @@ jobs:
           CONFIG_FILE: ${{ inputs.config_file || 'configs/my.config' }}
         run: |
           set -e
+          echo "=== 收到的输入：devices='${RAW}'，config_file='${CONFIG_FILE}' ==="
           # devices 留空时，从所选 config 文件的机型行自动读取（实现"配置文件决定默认机型"）：
           #   CONFIG_TARGET_zte_zx279133_DEVICE_xxx=y  或  CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_xxx=y
+          # config 文件读不到（路径错/未上传/被覆盖）时，兜底 star_sg350h 而不是整个失败。
           if [ -z "${RAW}" ]; then
-            RAW="$(grep -oE '^CONFIG_TARGET(_DEVICE)?_zte_zx279133_DEVICE_[A-Za-z0-9_-]+=y' "${CONFIG_FILE}" \
+            RAW="$(grep -oE '^CONFIG_TARGET(_DEVICE)?_zte_zx279133_DEVICE_[A-Za-z0-9_-]+=y' "${CONFIG_FILE}" 2>/dev/null \
                    | sed -E 's/^CONFIG_TARGET(_DEVICE)?_zte_zx279133_DEVICE_//; s/=y$//' | tr '\n' ' ' \
-                   | xargs)"
-            echo "=== devices 留空，从 ${CONFIG_FILE} 读取到机型：${RAW:-（无）} ==="
+                   | xargs || true)"
+            echo "=== devices 留空，从 ${CONFIG_FILE} 读取到机型：${RAW:-（无，兜底 star_sg350h）} ==="
+            [ -n "${RAW}" ] || RAW="star_sg350h"
           fi
-          RAW="${RAW//,/ }"
+          # 统一把逗号、换行等分隔符合并成空格（兼容 shell 注入差异）
+          RAW="$(echo "${RAW}" | tr ',;\n\r\t' ' ' | xargs)"
           if [ "${RAW,,}" = "all" ]; then
             RAW="star_sg350h zte_zxslc-sr1010 zte_zxslc-sr1010-max cmdc_hx5-9salite zte_f7005mv3 zte_f7005tv3 zte_f7015tv3 zte_f7015uv3b zte_f7615mv3 zte_f7615mv30 zte_f7615uv3b zte_g7615 zte_g7615av5 zte_g7615v2 zte_g7715v5 skyworth_sk-d840n skyworth_sk-d849n-cu"
           fi
