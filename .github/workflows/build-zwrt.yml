@@ -360,11 +360,16 @@ jobs:
             base="$(basename "${f}")"
             new="${base}"
             for d in ${SORTED}; do
-              pfx="zwrt-zte-zx279133-${d}"
-              case "${base}" in
-                "${pfx}-"*) new="${pfx}-${BUILD_DATE}-${base#"${pfx}-"}"; break ;;
-                "${pfx}."*) break ;;
-              esac
+              # ZX279132 机型（如 zte_g7615 / zte_g7615a / cmdc_dcmg150）的镜像前缀是
+              # zwrt-zte-zx279132-，ZX279133 机型是 zwrt-zte-zx279133-，两者都要匹配，
+              # 否则日期插不进去，Publish 阶段的 *-<device>-<date>-* 会漏掉固件。
+              for soc in zx279133 zx279132; do
+                pfx="zwrt-zte-${soc}-${d}"
+                case "${base}" in
+                  "${pfx}-"*) new="${pfx}-${BUILD_DATE}-${base#"${pfx}-"}"; break 2 ;;
+                  "${pfx}."*) break 2 ;;
+                esac
+              done
             done
             # fwupdate 只认以 -r<数字>-<sha>.bin 结尾的资产（见 fwupdate.uc 的 release_image 正则）。
             # 给刷机包加版本号后缀，LuCI「固件更新」才能读到版本并提示升级。
@@ -387,6 +392,7 @@ jobs:
           BUILD_DATE: ${{ steps.zwrt.outputs.date }}
           DATE_DISPLAY: ${{ steps.zwrt.outputs.display }}
           CONFIG_FILE: ${{ inputs.config_file || 'configs/my.config' }}
+          RUN_NUM: ${{ github.run_number }}
         run: |
           set -e
           ROOT="${GITHUB_WORKSPACE}"
@@ -409,8 +415,9 @@ jobs:
             for f in "${ROOT}"/release/*-"${DEVICE}-${BUILD_DATE}"-*; do
               [ -f "${f}" ] && cp "${f}" "${RELDIR}/"
             done
-            # manifest：优先本机型的，没有则取任一份并统一命名
+            # manifest：优先本机型的（兼容 zx279133 / zx279132 前缀），没有则取任一份并统一命名
             M="${ROOT}/release/zwrt-zte-zx279133-${DEVICE}.manifest"
+            [ -f "${M}" ] || M="${ROOT}/release/zwrt-zte-zx279132-${DEVICE}.manifest"
             if [ ! -f "${M}" ]; then
               M="$(ls "${ROOT}"/release/*.manifest 2>/dev/null | head -n 1 || true)"
             fi
@@ -437,7 +444,7 @@ jobs:
 
             case "${DEVICE}" in
               star_sg350h|zte_f7005mv3|zte_zxslc-sr1010|zte_zxslc-sr1010-max|cmdc_hx5-9salite|zte_f7005tv3|zte_f7015tv3|zte_f7015uv3b|skyworth_sk-d840n|skyworth_sk-d849n-cu) WIFI_NOTE="本机型无无线模块，无 WiFi SSID / 密码" ;;
-              zte_g7615v2|zte_f7615uv3b|zte_g7615av5) WIFI_NOTE="MT7916 Wi-Fi 6（mt76 驱动，随机型 profile 编入）：首次开机在 LuCI「网络 → 无线」设置 SSID / 密码" ;;
+              zte_g7615|zte_g7615v2|zte_g7615av5|zte_f7615mv3|zte_f7615mv30|zte_f7615uv3b) WIFI_NOTE="MT7916 Wi-Fi 6（mt76 驱动，随机型 profile 编入）：首次开机在 LuCI「网络 → 无线」设置 SSID / 密码" ;;
               zte_g7715v5) WIFI_NOTE="Wi-Fi 7（ath12k / QCN9274）；本机型当前仅出 initramfs 镜像" ;;
               *)           WIFI_NOTE="WiFi 以机型与实际配置为准（首次开机可在 LuCI 中设置）" ;;
             esac
@@ -551,7 +558,7 @@ jobs:
             } >> "${EXTRA_NOTE}"
 
             case "${DEVICE}" in
-              zte_g7615v2|zte_f7615uv3b|zte_g7615av5) echo "- **WiFi 驱动**：next 主线 mt76（kmod-mt7915e + kmod-mt7916-firmware + wpad-openssl + zte-wlan-caldata，随机型 profile 自动编入），开源方案" >> "${EXTRA_NOTE}" ;;
+              zte_g7615|zte_g7615v2|zte_g7615av5|zte_f7615mv3|zte_f7615mv30|zte_f7615uv3b) echo "- **WiFi 驱动**：next 主线 mt76（kmod-mt7915e + kmod-mt7916-firmware + wpad-openssl + zte-wlan-caldata，随机型 profile 自动编入），开源方案" >> "${EXTRA_NOTE}" ;;
               zte_g7715v5) echo "- **WiFi 驱动**：Wi-Fi 7（ath12k + ath12k-firmware-qcn9274 + wpad-openssl，随机型 profile 自动编入）" >> "${EXTRA_NOTE}"
                 echo "- **注意**：G7715V5 当前仅提供 initramfs 内存镜像，无 sysupgrade 刷机包" >> "${EXTRA_NOTE}" ;;
             esac
@@ -586,9 +593,12 @@ jobs:
               echo "</details>"
             } >> "${NOTES}"
 
-            TAG="zwrt-${DEVICE}-${BUILD_DATE}-${SHA}"
+            # TAG 带 run 号保证唯一：同一天同一源码 commit 重复编译也不会撞 tag。
+            # 注意：run 号只在 TAG（Release 标签名）里，不改资产名后缀的 ${REV}=r<run号>-<sha>，
+            # 也不改固件内 DISTRIB_REVISION —— fwupdate 在线更新只认后者，因此不受影响。
+            TAG="zwrt-${DEVICE}-${BUILD_DATE}-r${RUN_NUM}-${SHA}"
             cd "${RELDIR}"
-            # 同一天同一源码提交重复编译会撞 tag：同名 Release 先删后建
+            # 理论上带 run 号后不会重名；保留兜底以防手动 rerun 同一 run_number
             # （原 softprops action 会自动覆盖，gh release create 遇到同名 tag 直接报错）
             if gh release view "${TAG}" >/dev/null 2>&1; then
               echo "::notice::检测到同名 Release ${TAG}，删除后重建"
