@@ -352,6 +352,25 @@ jobs:
           make download -j8 || make -j1 download V=s
           find dl -size -1024c -exec rm -f {} \;
 
+      - name: Patch upstream nnp build issues
+        working-directory: zwrt
+        run: |
+          set -e
+          # [本地 CI 补丁，非上游流程] nnp 当前把 zte_pon.h 安装到
+          # $(STAGING_DIR)/usr/include/linux/zte_pon.h，但 zte-pon-tools 的
+          # Makefile 没有把 staging include 路径加进 TARGET_CPPFLAGS，干净构建
+          # 会报 fatal error: linux/zte_pon.h: No such file or directory。
+          # 这里只补一行 include 路径，不改其它编译参数；上游修复后可去掉。
+          MF=package/zte/zte-pon-tools/Makefile
+          if ! grep -q '^TARGET_CPPFLAGS += -I\$(STAGING_DIR)/usr/include$' "$MF"; then
+            sed -i '/^include \$(INCLUDE_DIR)\/package.mk$/a\
+          # [local nnp build fix] find linux/zte_pon.h staged by kmod-nnp\
+          TARGET_CPPFLAGS += -I$(STAGING_DIR)/usr/include' "$MF"
+          fi
+          grep -q '^TARGET_CPPFLAGS += -I\$(STAGING_DIR)/usr/include$' "$MF"
+          echo "--- zte-pon-tools 补丁后编译参数 ---"
+          grep -n 'TARGET_CPPFLAGS' "$MF"
+
       - name: Build firmware
         working-directory: zwrt
         env:
@@ -469,11 +488,12 @@ jobs:
             for f in "${ROOT}"/release/*-"${DEVICE}-${BUILD_DATE}"-*; do
               [ -f "${f}" ] && cp "${f}" "${RELDIR}/"
             done
-            # manifest：优先本机型的（兼容 zx279133 / zx279132 前缀），保留实际上游前缀
+            # manifest：nnp 当前每个 subtarget 产出一份 zwrt-zte-<subtarget>.manifest；
+            # 依次兼容「带机型」「带 subtarget」「仅带机型」三种命名，保留实际上游前缀
             M="${ROOT}/release/zwrt-zte-${SUBTARGET}-${DEVICE}.manifest"
             MANIFEST_PREFIX="${SUBTARGET}"
             if [ ! -f "${M}" ]; then
-              M="$(ls "${ROOT}"/release/*-${DEVICE}.manifest 2>/dev/null | head -n 1 || true)"
+              M="$(ls "${ROOT}"/release/zwrt-zte-"${SUBTARGET}"*.manifest "${ROOT}"/release/*-"${DEVICE}".manifest 2>/dev/null | head -n 1 || true)"
               if [ -n "${M}" ]; then
                 MANIFEST_PREFIX="$(basename "${M}" | sed -n 's/^zwrt-zte-\(zx279[0-9]*\)-.*/\1/p')"
               fi
@@ -483,8 +503,10 @@ jobs:
             fi
             ( cd "${RELDIR}" && sha256sum * > sha256sums )
 
-            # 从 manifest 提取实际打进固件的软件包清单
+            # 从 manifest 提取实际打进固件的软件包清单；先建空文件，避免个别机型
+            # 没有产出 manifest 时发布步骤 cat 失败。
             PKG_FILE="${ROOT}/packages-${DEVICE}.txt"
+            : > "${PKG_FILE}"
             MANIFEST_FILE="$(ls "${RELDIR}"/*.manifest 2>/dev/null | head -n 1 || true)"
             if [ -n "${MANIFEST_FILE}" ]; then
               # manifest 每行 "包名 - 版本"，按空白取第一列才是纯包名。
