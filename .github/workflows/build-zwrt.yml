@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       devices:
-        description: "机型：可填 1 个或多个，用英文逗号分隔（如 star_sg350h,zte_f7005mv3,zte_g7615 一次编 3 个）；填 all 表示全部；留空则从 config_file 的机型行自动读取（my.config→star_sg350h，my-wifi.config→zte_g7615）。可选：star_sg350h / zte_zxslc-sr1010 / zte_zxslc-sr1010-max / cmdc_hx5-9salite / zte_f7005mv3 / zte_f7005tv3 / zte_f7015tv3 / zte_f7015uv3b / zte_f7615mv3 / zte_f7615mv30 / zte_f7615uv3b / zte_g7615 / zte_g7615av5 / zte_g7615v2 / zte_g7715v5 / skyworth_sk-d840n / skyworth_sk-d849n-cu"
+        description: "机型：可填 1 个或多个，用英文逗号分隔（如 star_sg350h,zte_f7005mv3,zte_g7615 一次编 3 个）；填 all 表示全部；留空则从 config_file 的机型行自动读取（my.config→star_sg350h，my-wifi.config→zte_g7615）。可选：cmcc_fxm6000 / cmdc_dcmg150 / cmdc_hx5-9salite / cmdc_hx5-fm1pro / skyworth_sk-d840l / skyworth_sk-d840n / skyworth_sk-d841n / skyworth_sk-d847n / skyworth_sk-d849l / skyworth_sk-d849n-cm / skyworth_sk-d849n-cu / star_sg350h / star_sg651h / star_sg659hz / zte_f7005mv3 / zte_f7005tv3 / zte_f7015mv3 / zte_f7015tv3 / zte_f7015uv3b / zte_f7615mv3 / zte_f7615mv30 / zte_f7615tv3 / zte_f7615uv3b / zte_g100 / zte_g100l-cu / zte_g100p-17n3-256m / zte_g100s-17n3 / zte_g1615-cmcc / zte_g301 / zte_g7606v6 / zte_g7611v2 / zte_g7615 / zte_g7615a / zte_g7615av5 / zte_g7615v2 / zte_g7715v5 / zte_hx5_fm1pro / zte_zxslc-sr1010 / zte_zxslc-sr1010-max / zte_zxslc-sr7420"
         required: false
         type: string
         default: ""
@@ -38,7 +38,7 @@ jobs:
       CCACHE_COMPILERCHECK: content
       CCACHE_SLOPPINESS: file_macro,locale,time_macros
       # 限制 ccache 容量上限，避免超出 GitHub 仓库免费 10 GB 缓存总额
-      CCACHE_MAXSIZE: 4G
+      CCACHE_MAXSIZE: 2G
 
     steps:
       - name: Checkout config repo
@@ -65,9 +65,9 @@ jobs:
           # 统一把逗号、换行等分隔符合并成空格（兼容 shell 注入差异）
           RAW="$(echo "${RAW}" | tr ',;\n\r\t' ' ' | xargs)"
           if [ "${RAW,,}" = "all" ]; then
-            RAW="star_sg350h zte_zxslc-sr1010 zte_zxslc-sr1010-max cmdc_hx5-9salite zte_f7005mv3 zte_f7005tv3 zte_f7015tv3 zte_f7015uv3b zte_f7615mv3 zte_f7615mv30 zte_f7615uv3b zte_g7615 zte_g7615av5 zte_g7615v2 zte_g7715v5 skyworth_sk-d840n skyworth_sk-d849n-cu"
+            RAW="cmcc_fxm6000 cmdc_dcmg150 cmdc_hx5-9salite cmdc_hx5-fm1pro skyworth_sk-d840l skyworth_sk-d840n skyworth_sk-d841n skyworth_sk-d847n skyworth_sk-d849l skyworth_sk-d849n-cm skyworth_sk-d849n-cu star_sg350h star_sg651h star_sg659hz zte_f7005mv3 zte_f7005tv3 zte_f7015mv3 zte_f7015tv3 zte_f7015uv3b zte_f7615mv3 zte_f7615mv30 zte_f7615tv3 zte_f7615uv3b zte_g100 zte_g100l-cu zte_g100p-17n3-256m zte_g100s-17n3 zte_g1615-cmcc zte_g301 zte_g7606v6 zte_g7611v2 zte_g7615 zte_g7615a zte_g7615av5 zte_g7615v2 zte_g7715v5 zte_hx5_fm1pro zte_zxslc-sr1010 zte_zxslc-sr1010-max zte_zxslc-sr7420"
           fi
-          ALLOWED=" star_sg350h zte_zxslc-sr1010 zte_zxslc-sr1010-max cmdc_hx5-9salite zte_f7005mv3 zte_f7005tv3 zte_f7015tv3 zte_f7015uv3b zte_f7615mv3 zte_f7615mv30 zte_f7615uv3b zte_g7615 zte_g7615av5 zte_g7615v2 zte_g7715v5 skyworth_sk-d840n skyworth_sk-d849n-cu "
+          ALLOWED=" cmcc_fxm6000 cmdc_dcmg150 cmdc_hx5-9salite cmdc_hx5-fm1pro skyworth_sk-d840l skyworth_sk-d840n skyworth_sk-d841n skyworth_sk-d847n skyworth_sk-d849l skyworth_sk-d849n-cm skyworth_sk-d849n-cu star_sg350h star_sg651h star_sg659hz zte_f7005mv3 zte_f7005tv3 zte_f7015mv3 zte_f7015tv3 zte_f7015uv3b zte_f7615mv3 zte_f7615mv30 zte_f7615tv3 zte_f7615uv3b zte_g100 zte_g100l-cu zte_g100p-17n3-256m zte_g100s-17n3 zte_g1615-cmcc zte_g301 zte_g7606v6 zte_g7611v2 zte_g7615 zte_g7615a zte_g7615av5 zte_g7615v2 zte_g7715v5 zte_hx5_fm1pro zte_zxslc-sr1010 zte_zxslc-sr1010-max zte_zxslc-sr7420 "
           DEVICES=""
           for d in ${RAW}; do
             case "${ALLOWED}" in
@@ -122,20 +122,6 @@ jobs:
           echo "display=${DISPLAY}" >> "$GITHUB_OUTPUT"
           echo "rev=${REV}" >> "$GITHUB_OUTPUT"
 
-      - name: Fix ZTE ONU header layout leak
-        working-directory: zwrt
-        run: |
-          # 上游 cmdc_dcmg150.mk 里全局赋值 ZTE_ONU_HEADER_LAYOUT := dcmg150，
-          # 而 SG350H 的设备定义在 pon-onus.mk（先于 boards/community/*.mk 加载），
-          # 导致 SG350H 镜像也按 DCMG150 布局生成 kernel slot header：
-          # 0x10c=0、0x14c=1，sysupgrade 校验报
-          # "invalid ZTE ONU kernel-slot header flags (1/0)" 并拒绝刷入。
-          # 改成按当前设备名判断，只有 DCMG150 走 dcmg150 布局。
-          sed -i \
-            -e 's/$(if $(filter dcmg150,$(ZTE_ONU_HEADER_LAYOUT)),--header-layout dcmg150)/$(if $(filter cmdc_dcmg150,$(DEVICE_NAME)),--header-layout dcmg150)/g' \
-            target/linux/zte/image/Makefile
-          grep -n 'header-layout' target/linux/zte/image/Makefile
-
       # 必须在 git clone 之后恢复缓存，否则非空 zwrt/ 目录会导致 git clone 失败
       - name: Restore ccache & dl cache
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
@@ -166,28 +152,36 @@ jobs:
       - name: Add custom feeds / plugins
         working-directory: zwrt
         run: |
+          # 第三方 feed 不锁版本，始终跟随各自默认分支最新代码。
           # rtp2httpd 必须置顶：luci / packages feed 也带同名 luci-app-rtp2httpd / rtp2httpd，
           # scripts/feeds install -a 对同名包「先到先得」，置顶才会归属 stackia feed，
           # 从而拿到带「打开播放器页面」按钮的新版页面（之前排障的核心点）。
-          grep -q 'src-git rtp2httpd' feeds.conf.default 2>/dev/null || \
-            sed -i '1i src-git rtp2httpd https://github.com/stackia/rtp2httpd.git' feeds.conf.default
+          sed -i '/^src-git rtp2httpd /d' feeds.conf.default
+          sed -i '1i src-git rtp2httpd https://github.com/stackia/rtp2httpd.git' feeds.conf.default
           # Vantage 主题 + 仪表盘（configs/my.config 里已默认勾选）
-          grep -q 'src-git vantage' feeds.conf.default 2>/dev/null || \
-            echo 'src-git vantage https://github.com/anothaDev/luci-theme-vantage.git' >> feeds.conf.default
+          sed -i '/^src-git vantage /d' feeds.conf.default
+          echo 'src-git vantage https://github.com/anothaDev/luci-theme-vantage.git' >> feeds.conf.default
           # ghboost（configs/my.config 里已默认勾选）
-          grep -q 'src-git ghboost' feeds.conf.default 2>/dev/null || \
-            echo 'src-git ghboost https://github.com/wzdddyy/luci-app-ghboost.git' >> feeds.conf.default
+          sed -i '/^src-git ghboost /d' feeds.conf.default
+          echo 'src-git ghboost https://github.com/wzdddyy/luci-app-ghboost.git' >> feeds.conf.default
           cat feeds.conf.default
 
       - name: Update & install feeds
         working-directory: zwrt
         run: |
           # 上游偶尔改写分支历史导致 feeds.conf.default 里的 ^sha pin 失效
-          # （git 报 "upload-pack: not our ref <sha>"），先按原 pin 拉，失败则去 pin 重试。
+          # （git 报 "upload-pack: not our ref <sha>"）。不要一次性去掉所有 feed 的 pin：
+          # 只在某个 feed 更新失败时，仅去掉该 feed 的 ^sha 后重试；
+          # 第三方 feed 未写 ^sha，始终保持跟随最新。
           if ! ./scripts/feeds update -a; then
-            echo "::warning::feeds update 失败，疑似 ^sha pin 失效，去掉 ^sha 后重试"
-            sed -i -E 's#^(src-git \S+ https?://\S+\.git)\^[0-9a-f]+#\1#' feeds.conf.default
-            ./scripts/feeds update -a
+            echo "::warning::feeds update -a 失败，逐个 feed 定位并仅对失败项去 ^sha pin 重试"
+            for feed in $(sed -n 's/^src-git[[:space:]]\+\([^[:space:]]\+\).*/\1/p' feeds.conf.default); do
+              if ! ./scripts/feeds update "$feed"; then
+                echo "::warning::feed ${feed} 更新失败，仅去掉 ${feed} 的 ^sha pin 后重试"
+                sed -i -E "s#^(src-git ${feed}[[:space:]]+https?://[^[:space:]]+)\^[0-9a-f]+#\1#" feeds.conf.default
+                ./scripts/feeds update "$feed"
+              fi
+            done
           fi
           ./scripts/feeds install -a
           # 校验 rtp2httpd 同名包确实归属置顶的 stackia feed（带播放器按钮的新版）
@@ -213,7 +207,8 @@ jobs:
           # 普通注释对编译无作用，过滤掉彻底规避该问题；但 OpenWrt 的
           # "# CONFIG_xxx is not set" 是有语义的禁用项，必须保留（否则没法关掉
           # 默认变体，例如 ip-tiny 与设备自带的 ip-full 冲突）。
-          grep -E '^[^#]|^# CONFIG_[A-Za-z0-9_-]+ is not set$' "${CONFIG_FILE}" \
+          tr -d '\r' < "${CONFIG_FILE}" \
+            | grep -E '^[^#]|^# CONFIG_[A-Za-z0-9_-]+ is not set$' \
             | grep -v '^[[:space:]]*$' > zwrt/.config
           # 与 VIKINGYFY/OpenWRT-CI 同理：启用多机型模式，同一 .config 里逐个勾选
           # CONFIG_TARGET_DEVICE_<target>_<sub>_DEVICE_<机型>=y，一次 make 就会把所选全部机型的固件一起编出来
@@ -297,7 +292,7 @@ jobs:
       - name: Download sources
         working-directory: zwrt
         run: |
-          make download -j$(nproc)
+          make download -j8 || make -j1 download V=s
           find dl -size -1024c -exec rm -f {} \;
 
       - name: Build firmware
@@ -415,14 +410,21 @@ jobs:
             for f in "${ROOT}"/release/*-"${DEVICE}-${BUILD_DATE}"-*; do
               [ -f "${f}" ] && cp "${f}" "${RELDIR}/"
             done
-            # manifest：优先本机型的（兼容 zx279133 / zx279132 前缀），没有则取任一份并统一命名
+            # manifest：优先本机型的（兼容 zx279133 / zx279132 前缀），保留实际上游前缀
             M="${ROOT}/release/zwrt-zte-zx279133-${DEVICE}.manifest"
-            [ -f "${M}" ] || M="${ROOT}/release/zwrt-zte-zx279132-${DEVICE}.manifest"
+            MANIFEST_PREFIX="zx279133"
+            if [ ! -f "${M}" ]; then
+              M="${ROOT}/release/zwrt-zte-zx279132-${DEVICE}.manifest"
+              MANIFEST_PREFIX="zx279132"
+            fi
             if [ ! -f "${M}" ]; then
               M="$(ls "${ROOT}"/release/*.manifest 2>/dev/null | head -n 1 || true)"
+              if [ -n "${M}" ]; then
+                MANIFEST_PREFIX="$(basename "${M}" | sed -n 's/^zwrt-zte-\(zx279[0-9]*\)-.*/\1/p')"
+              fi
             fi
             if [ -n "${M}" ]; then
-              cp "${M}" "${RELDIR}/zwrt-zte-zx279133-${DEVICE}.manifest"
+              cp "${M}" "${RELDIR}/zwrt-zte-${MANIFEST_PREFIX:-zx279133}-${DEVICE}.manifest"
             fi
             ( cd "${RELDIR}" && sha256sum * > sha256sums )
 
@@ -443,8 +445,8 @@ jobs:
             fi
 
             case "${DEVICE}" in
-              star_sg350h|zte_f7005mv3|zte_zxslc-sr1010|zte_zxslc-sr1010-max|cmdc_hx5-9salite|zte_f7005tv3|zte_f7015tv3|zte_f7015uv3b|skyworth_sk-d840n|skyworth_sk-d849n-cu) WIFI_NOTE="本机型无无线模块，无 WiFi SSID / 密码" ;;
-              zte_g7615|zte_g7615v2|zte_g7615av5|zte_f7615mv3|zte_f7615mv30|zte_f7615uv3b) WIFI_NOTE="MT7916 Wi-Fi 6（mt76 驱动，随机型 profile 编入）：首次开机在 LuCI「网络 → 无线」设置 SSID / 密码" ;;
+              star_sg350h|star_sg651h|zte_f7005mv3|zte_f7005tv3|zte_f7015mv3|zte_f7015tv3|zte_f7015uv3b|zte_zxslc-sr1010|zte_zxslc-sr1010-max|cmdc_hx5-9salite|skyworth_sk-d840l|skyworth_sk-d840n|skyworth_sk-d841n|skyworth_sk-d849n-cu) WIFI_NOTE="本机型无无线模块，无 WiFi SSID / 密码" ;;
+              zte_g7615|zte_g7615v2|zte_g7615av5|zte_f7615mv3|zte_f7615mv30|zte_f7615tv3|zte_f7615uv3b) WIFI_NOTE="MT7916 Wi-Fi 6（mt76 驱动，随机型 profile 编入）：首次开机在 LuCI「网络 → 无线」设置 SSID / 密码" ;;
               zte_g7715v5) WIFI_NOTE="Wi-Fi 7（ath12k / QCN9274）；本机型当前仅出 initramfs 镜像" ;;
               *)           WIFI_NOTE="WiFi 以机型与实际配置为准（首次开机可在 LuCI 中设置）" ;;
             esac
@@ -558,7 +560,7 @@ jobs:
             } >> "${EXTRA_NOTE}"
 
             case "${DEVICE}" in
-              zte_g7615|zte_g7615v2|zte_g7615av5|zte_f7615mv3|zte_f7615mv30|zte_f7615uv3b) echo "- **WiFi 驱动**：next 主线 mt76（kmod-mt7915e + kmod-mt7916-firmware + wpad-openssl + zte-wlan-caldata，随机型 profile 自动编入），开源方案" >> "${EXTRA_NOTE}" ;;
+              zte_g7615|zte_g7615v2|zte_g7615av5|zte_f7615mv3|zte_f7615mv30|zte_f7615tv3|zte_f7615uv3b) echo "- **WiFi 驱动**：next 主线 mt76（kmod-mt7915e + kmod-mt7916-firmware + wpad-openssl + zte-wlan-caldata，随机型 profile 自动编入），开源方案" >> "${EXTRA_NOTE}" ;;
               zte_g7715v5) echo "- **WiFi 驱动**：Wi-Fi 7（ath12k + ath12k-firmware-qcn9274 + wpad-openssl，随机型 profile 自动编入）" >> "${EXTRA_NOTE}"
                 echo "- **注意**：G7715V5 当前仅提供 initramfs 内存镜像，无 sysupgrade 刷机包" >> "${EXTRA_NOTE}" ;;
             esac
