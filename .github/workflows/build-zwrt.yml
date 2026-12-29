@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       devices:
-        description: "机型：可填 1 个或多个，用英文逗号分隔（如 star_sg350h,zte_f7005mv3,zte_g7615 一次编 3 个）；填 all 表示全部；留空则从 config_file 的机型行自动读取（my.config→star_sg350h，my-wifi.config→zte_g7615）。可选：cmcc_fxm6000 / cmdc_dcmg150 / cmdc_hx5-9salite / cmdc_hx5-fm1pro / skyworth_sk-d840l / skyworth_sk-d840n / skyworth_sk-d841n / skyworth_sk-d847n / skyworth_sk-d849l / skyworth_sk-d849n-cm / skyworth_sk-d849n-cu / star_sg350h / star_sg651h / star_sg659hz / zte_f7005mv3 / zte_f7005tv3 / zte_f7015mv3 / zte_f7015tv3 / zte_f7015uv3b / zte_f7615mv3 / zte_f7615mv30 / zte_f7615tv3 / zte_f7615uv3b / zte_g100 / zte_g100l-cu / zte_g100p-17n3-256m / zte_g100s-17n3 / zte_g1615-cmcc / zte_g301 / zte_g7606v6 / zte_g7611v2 / zte_g7615 / zte_g7615a / zte_g7615av5 / zte_g7615v2 / zte_g7715v5 / zte_hx5_fm1pro / zte_zxslc-sr1010 / zte_zxslc-sr1010-max / zte_zxslc-sr7420"
+        description: "机型：可填一个或多个同 subtarget 的机型（逗号分隔，如 star_sg350h,zte_f7005mv3）；填 all 表示当前配置对应 subtarget 的全部机型；留空则从 config_file 的机型行自动读取。nnp 分支已拆分 zx279133（SG350H 等 53 个 profile）与 zx279132（G7615/G7615A/G100 等 10 个 profile）两个独立 subtarget，单次构建不能混选，跨平台请分两次运行"
         required: false
         type: string
         default: ""
@@ -52,34 +52,80 @@ jobs:
         run: |
           set -e
           echo "=== 收到的输入：devices='${RAW}'，config_file='${CONFIG_FILE}' ==="
+
+          DEV_ZX279133="cmcc_fxm6000 cmcc_fxm6000-nowifi cmdc_dcmg150 cmdc_dcmg150-nowifi cmdc_hx5-9salite skyworth_sk-d840l skyworth_sk-d840n skyworth_sk-d841n skyworth_sk-d847n skyworth_sk-d847n-nowifi skyworth_sk-d849l skyworth_sk-d849l-nowifi skyworth_sk-d849n-cu skyworth_sk-d849n-cu-nowifi star_sg350h star_sg651h star_sg659hz star_sg659hz-nowifi zte_f7005mv3 zte_f7005tv3 zte_f7015mv3 zte_f7015tv3 zte_f7015uv3b zte_f7615mv3 zte_f7615mv3-nowifi zte_f7615mv30 zte_f7615mv30-nowifi zte_f7615tv3 zte_f7615tv3-nowifi zte_f7615uv3b zte_f7615uv3b-nowifi zte_g100l-cu zte_g100l-cu-nowifi zte_g100p-17n3-256m zte_g100p-17n3-256m-nowifi zte_g100s-17n3 zte_g100s-17n3-nowifi zte_g1615-cmcc zte_g1615-cmcc-nowifi zte_g7606v6 zte_g7606v6-nowifi zte_g7611v2 zte_g7611v2-nowifi zte_g7615av5 zte_g7615av5-nowifi zte_g7615v2 zte_g7615v2-nowifi zte_g7715v5 zte_g7715v5-nowifi zte_zxslc-sr1010 zte_zxslc-sr1010-max zte_zxslc-sr7420 zte_zxslc-sr7420-nowifi"
+          DEV_ZX279132="cmdc_hx5-fm1pro cmdc_hx5-fm1pro-nowifi zte_g100 zte_g100-nowifi zte_g7615 zte_g7615-nowifi zte_g7615a zte_g7615a-nowifi zte_hx5_fm1pro zte_hx5_fm1pro-nowifi"
+          ALLOWED=" ${DEV_ZX279133} ${DEV_ZX279132} "
+
+          # 读取配置文件声明的 subtarget（nnp 分支拆分为 zx279133 / zx279132）
+          CONFIG_SUBTARGET=""
+          if grep -q '^CONFIG_TARGET_zte_zx279133=y' "${CONFIG_FILE}" 2>/dev/null; then
+            CONFIG_SUBTARGET="zx279133"
+          fi
+          if grep -q '^CONFIG_TARGET_zte_zx279132=y' "${CONFIG_FILE}" 2>/dev/null; then
+            [ -z "${CONFIG_SUBTARGET}" ] || { echo "::error::配置文件同时勾选了 zx279133 和 zx279132 subtarget，只能保留一个"; exit 1; }
+            CONFIG_SUBTARGET="zx279132"
+          fi
+          echo "=== 配置文件声明的 subtarget：${CONFIG_SUBTARGET:-未声明} ==="
+
           # devices 留空时，从所选 config 文件的机型行自动读取（实现"配置文件决定默认机型"）：
-          #   CONFIG_TARGET_zte_zx279133_DEVICE_xxx=y  或  CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_xxx=y
+          #   CONFIG_TARGET_zte_zx27913X_DEVICE_xxx=y  或  CONFIG_TARGET_DEVICE_zte_zx27913X_DEVICE_xxx=y
           # config 文件读不到（路径错/未上传/被覆盖）时，兜底 star_sg350h 而不是整个失败。
           if [ -z "${RAW}" ]; then
-            RAW="$(grep -oE '^CONFIG_TARGET(_DEVICE)?_zte_zx279133_DEVICE_[A-Za-z0-9_-]+=y' "${CONFIG_FILE}" 2>/dev/null \
-                   | sed -E 's/^CONFIG_TARGET(_DEVICE)?_zte_zx279133_DEVICE_//; s/=y$//' | tr '\n' ' ' \
+            RAW="$(grep -oE '^CONFIG_TARGET(_DEVICE)?_zte_zx27913[23]_DEVICE_[A-Za-z0-9_-]+=y' "${CONFIG_FILE}" 2>/dev/null \
+                   | sed -E 's/^CONFIG_TARGET(_DEVICE)?_zte_zx27913[23]_DEVICE_//; s/=y$//' | tr '\n' ' ' \
                    | xargs || true)"
             echo "=== devices 留空，从 ${CONFIG_FILE} 读取到机型：${RAW:-（无，兜底 star_sg350h）} ==="
-            [ -n "${RAW}" ] || RAW="star_sg350h"
+            if [ -z "${RAW}" ]; then
+              RAW="star_sg350h"
+              CONFIG_SUBTARGET="zx279133"
+            fi
           fi
+
           # 统一把逗号、换行等分隔符合并成空格（兼容 shell 注入差异）
           RAW="$(echo "${RAW}" | tr ',;\n\r\t' ' ' | xargs)"
+
           if [ "${RAW,,}" = "all" ]; then
-            RAW="cmcc_fxm6000 cmdc_dcmg150 cmdc_hx5-9salite cmdc_hx5-fm1pro skyworth_sk-d840l skyworth_sk-d840n skyworth_sk-d841n skyworth_sk-d847n skyworth_sk-d849l skyworth_sk-d849n-cm skyworth_sk-d849n-cu star_sg350h star_sg651h star_sg659hz zte_f7005mv3 zte_f7005tv3 zte_f7015mv3 zte_f7015tv3 zte_f7015uv3b zte_f7615mv3 zte_f7615mv30 zte_f7615tv3 zte_f7615uv3b zte_g100 zte_g100l-cu zte_g100p-17n3-256m zte_g100s-17n3 zte_g1615-cmcc zte_g301 zte_g7606v6 zte_g7611v2 zte_g7615 zte_g7615a zte_g7615av5 zte_g7615v2 zte_g7715v5 zte_hx5_fm1pro zte_zxslc-sr1010 zte_zxslc-sr1010-max zte_zxslc-sr7420"
+            SUBTARGET="${CONFIG_SUBTARGET:-zx279133}"
+            case "${SUBTARGET}" in
+              zx279132) RAW="${DEV_ZX279132}" ;;
+              zx279133) RAW="${DEV_ZX279133}" ;;
+            esac
+            echo "=== devices=all，展开 ${SUBTARGET} subtarget 全部机型 ==="
           fi
-          ALLOWED=" cmcc_fxm6000 cmdc_dcmg150 cmdc_hx5-9salite cmdc_hx5-fm1pro skyworth_sk-d840l skyworth_sk-d840n skyworth_sk-d841n skyworth_sk-d847n skyworth_sk-d849l skyworth_sk-d849n-cm skyworth_sk-d849n-cu star_sg350h star_sg651h star_sg659hz zte_f7005mv3 zte_f7005tv3 zte_f7015mv3 zte_f7015tv3 zte_f7015uv3b zte_f7615mv3 zte_f7615mv30 zte_f7615tv3 zte_f7615uv3b zte_g100 zte_g100l-cu zte_g100p-17n3-256m zte_g100s-17n3 zte_g1615-cmcc zte_g301 zte_g7606v6 zte_g7611v2 zte_g7615 zte_g7615a zte_g7615av5 zte_g7615v2 zte_g7715v5 zte_hx5_fm1pro zte_zxslc-sr1010 zte_zxslc-sr1010-max zte_zxslc-sr7420 "
+
           DEVICES=""
+          DEV_SUBTARGETS=""
           for d in ${RAW}; do
             case "${ALLOWED}" in
               *" ${d} "*) ;;
               *) echo "::error::未知机型 ${d}，请检查机型名称拼写"; exit 1 ;;
             esac
-            case " ${DEVICES} " in *" ${d} "*) continue ;; esac
-            DEVICES="${DEVICES:+${DEVICES} }${d}"
+            if [ -z "${DEVICES}" ] || ! printf '%s\n' ${DEVICES} | grep -qx "${d}"; then
+              DEVICES="${DEVICES:+${DEVICES} }${d}"
+            fi
+            if printf '%s\n' ${DEV_ZX279132} | grep -qx "${d}"; then
+              st="zx279132"
+            else
+              st="zx279133"
+            fi
+            case " ${DEV_SUBTARGETS} " in
+              *" ${st} "*) ;;
+              *) DEV_SUBTARGETS="${DEV_SUBTARGETS:+${DEV_SUBTARGETS} }${st}" ;;
+            esac
           done
           [ -n "${DEVICES}" ] || { echo "::error::未解析到任何机型"; exit 1; }
+          if [ "$(echo ${DEV_SUBTARGETS} | wc -w)" -gt 1 ]; then
+            echo "::error::所选机型横跨 ${DEV_SUBTARGETS} 两个 subtarget，nnp 分支单次构建只能选择一个 subtarget；请分两次运行（例如 devices=star_sg350h 与 devices=zte_g7615）"
+            exit 1
+          fi
+          SUBTARGET="${DEV_SUBTARGETS:-${CONFIG_SUBTARGET:-zx279133}}"
+          if [ -n "${CONFIG_SUBTARGET}" ] && [ "${SUBTARGET}" != "${CONFIG_SUBTARGET}" ]; then
+            echo "::warning::显式 devices 属于 ${SUBTARGET}，覆盖配置文件中的 ${CONFIG_SUBTARGET} subtarget"
+          fi
+          echo "subtarget=${SUBTARGET}" >> "$GITHUB_OUTPUT"
           echo "devices=${DEVICES}" >> "$GITHUB_OUTPUT"
-          echo "=== 本次编译机型（共 $(echo ${DEVICES} | wc -w) 个）：${DEVICES} ==="
+          echo "=== 本次编译 subtarget：${SUBTARGET}，机型（共 $(echo ${DEVICES} | wc -w) 个）：${DEVICES} ==="
 
       - name: Free disk space
         run: |
@@ -91,16 +137,17 @@ jobs:
           sudo apt-get update -y
           sudo apt-get install -y \
             ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-            bzip2 ccache clang cmake cpio curl device-tree-compiler file flex gawk gettext \
-            gcc-multilib g++-multilib git gperf haveged help2man intltool \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar file flex gawk gettext \
+            gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool \
             lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
             libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev \
-            libssl-dev libtool libyaml-dev lld llvm ninja-build p7zip p7zip-full patch \
-            pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools \
-            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo time \
-            uglifyjs upx-ucl unzip wget xmlto xsltproc xxd zlib1g-dev zstd
+            libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano \
+            ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply \
+            python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools \
+            subversion swig texinfo time uglifyjs upx-ucl unzip vim wget xmlto xsltproc xxd \
+            zlib1g-dev zstd
 
-      - name: Clone fxfall/ZWRT (next)
+      - name: Clone fxfall/ZWRT (nnp)
         id: zwrt
         env:
           # fwupdate 靠固件里的 DISTRIB_REVISION 与 Release 资产名尾部的版本号比对来检测更新。
@@ -109,7 +156,7 @@ jobs:
           # 用 run_number 作递增数字，让每次编译的 revision 都是 r<run号>-<sha>，fwupdate 才能正确报新版本。
           RUN_NUM: ${{ github.run_number }}
         run: |
-          git clone --depth=1 -b next https://github.com/fxfall/ZWRT.git zwrt
+          git clone --depth=1 -b nnp https://github.com/fxfall/ZWRT.git zwrt
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           DISPLAY=$(TZ='Asia/Shanghai' date +'%Y-%m-%d')
@@ -195,6 +242,7 @@ jobs:
       - name: Apply .config
         env:
           DEVICES: ${{ steps.parse.outputs.devices }}
+          SUBTARGET: ${{ steps.parse.outputs.subtarget }}
           CONFIG_FILE: ${{ inputs.config_file || 'configs/my.config' }}
           BUILD_DATE: ${{ steps.zwrt.outputs.date }}
           ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
@@ -213,17 +261,24 @@ jobs:
           # 与 VIKINGYFY/OpenWRT-CI 同理：启用多机型模式，同一 .config 里逐个勾选
           # CONFIG_TARGET_DEVICE_<target>_<sub>_DEVICE_<机型>=y，一次 make 就会把所选全部机型的固件一起编出来
           # （旧写法 CONFIG_TARGET_<target>_<sub>_DEVICE_xxx 是单选 choice，只能选一个，必须清掉）
-          sed -i -e '/^CONFIG_TARGET_zte_zx279133_DEVICE_/d' \
+          # nnp 分支把 zx279133 / zx279132 拆为两个独立 subtarget，这里按本次解析结果只保留一个。
+          sed -i -e '/^CONFIG_TARGET_zte_zx279133=y$/d' \
+                 -e '/^CONFIG_TARGET_zte_zx279132=y$/d' \
+                 -e '/^CONFIG_TARGET_zte_zx279133_DEVICE_/d' \
+                 -e '/^CONFIG_TARGET_zte_zx279132_DEVICE_/d' \
                  -e '/^CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_/d' \
+                 -e '/^CONFIG_TARGET_DEVICE_zte_zx279132_DEVICE_/d' \
                  -e '/^CONFIG_TARGET_MULTI_PROFILE=/d' \
                  -e '/^CONFIG_TARGET_PER_DEVICE_ROOTFS=/d' zwrt/.config
+          grep -q '^CONFIG_TARGET_zte=y$' zwrt/.config || echo "CONFIG_TARGET_zte=y" >> zwrt/.config
+          echo "CONFIG_TARGET_zte_${SUBTARGET}=y" >> zwrt/.config
           echo "CONFIG_TARGET_MULTI_PROFILE=y" >> zwrt/.config
           # 每机型独立 rootfs：各机型只带自己 profile 的包（WiFi 驱动等），跟单独编译时一致
           echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y" >> zwrt/.config
           for d in ${DEVICES}; do
-            echo "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${d}=y" >> zwrt/.config
+            echo "CONFIG_TARGET_DEVICE_zte_${SUBTARGET}_DEVICE_${d}=y" >> zwrt/.config
           done
-          echo "--- 本次机型：${DEVICES}，有效配置 $(wc -l < zwrt/.config) 行 ---"
+          echo "--- 本次 subtarget：${SUBTARGET}；机型：${DEVICES}，有效配置 $(wc -l < zwrt/.config) 行 ---"
           if [ "${ENABLE_CCACHE}" = "true" ]; then
             printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> zwrt/.config
           fi
@@ -232,11 +287,13 @@ jobs:
           fi
           cd zwrt
           make defconfig
+          grep -q "^CONFIG_TARGET_zte_${SUBTARGET}=y" .config \
+            || { echo "::error::subtarget ${SUBTARGET} 未生效"; exit 1; }
           grep -q "CONFIG_TARGET_MULTI_PROFILE=y" .config \
             || { echo "::error::多机型模式 CONFIG_TARGET_MULTI_PROFILE 未生效"; exit 1; }
           for d in ${DEVICES}; do
-            grep -q "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${d}=y" .config \
-              || { echo "::error::机型 ${d} 未生效，请检查机型名称"; exit 1; }
+            grep -q "CONFIG_TARGET_DEVICE_zte_${SUBTARGET}_DEVICE_${d}=y" .config \
+              || { echo "::error::机型 ${d}（${SUBTARGET}）未生效，请检查机型名称与 subtarget"; exit 1; }
           done
           # 打包前自检 iproute2 变体：ip-full 与 ip-tiny 都 PROVIDE 虚拟包 ip，
           # 两者同为 =y 时 apk 安装会报冲突（ip-full conflicts ip-tiny[ip=...]），
@@ -281,7 +338,7 @@ jobs:
           echo "--- 防火墙实现 ---"
           grep -E 'PACKAGE_firewall(4)?=' .config | sed -n '1,4p'
           echo "--- 已生效的设备符号 ---"
-          grep "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_.*=y" .config
+          grep "CONFIG_TARGET_DEVICE_zte_${SUBTARGET}_DEVICE_.*=y" .config
           # 版本号须在 defconfig 之后追加（否则会被 Kconfig 丢弃）。
           printf 'CONFIG_VERSION_NUMBER="25.12-v4.0-%s"\n' "${BUILD_DATE}" >> .config
           grep -q '^CONFIG_VERSION_NUMBER="25.12-v4.0-'"${BUILD_DATE}"'"' .config \
@@ -341,12 +398,13 @@ jobs:
         env:
           ALL_KMODS: ${{ inputs.all_kmods || false }}
           DEVICES: ${{ steps.parse.outputs.devices }}
+          SUBTARGET: ${{ steps.parse.outputs.subtarget }}
           BUILD_DATE: ${{ steps.zwrt.outputs.date }}
           REV: ${{ steps.zwrt.outputs.rev }}
         run: |
           set -e
           mkdir -p release
-          OUT="zwrt/bin/targets/zte/zx279133"
+          OUT="zwrt/bin/targets/zte/${SUBTARGET}"
           # 长机型名排前面，避免 zte_zxslc-sr1010 把 zte_zxslc-sr1010-max 误认成自己
           SORTED="$(for d in ${DEVICES}; do echo "${#d} ${d}"; done | sort -rn | awk '{print $2}')"
           # 在机型名后插入编译日期：...-star_sg350h-20261216-squashfs-sysupgrade.bin
@@ -383,6 +441,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEVICES: ${{ steps.parse.outputs.devices }}
+          SUBTARGET: ${{ steps.parse.outputs.subtarget }}
           SHA: ${{ steps.zwrt.outputs.sha }}
           BUILD_DATE: ${{ steps.zwrt.outputs.date }}
           DATE_DISPLAY: ${{ steps.zwrt.outputs.display }}
@@ -403,7 +462,7 @@ jobs:
             for f in config.buildinfo feeds.buildinfo version.buildinfo profiles.json; do
               [ -f "${ROOT}/release/${f}" ] && cp "${ROOT}/release/${f}" "${RELDIR}/"
             done
-            for f in "${ROOT}"/release/zwrt-zte-zx279133-rootfs*; do
+            for f in "${ROOT}"/release/zwrt-zte-"${SUBTARGET}"-rootfs*; do
               [ -f "${f}" ] && cp "${f}" "${RELDIR}/"
             done
             # 本机型固件（文件名已带日期：-<device>-<date>-，不会与前缀机型混淆）
@@ -411,20 +470,16 @@ jobs:
               [ -f "${f}" ] && cp "${f}" "${RELDIR}/"
             done
             # manifest：优先本机型的（兼容 zx279133 / zx279132 前缀），保留实际上游前缀
-            M="${ROOT}/release/zwrt-zte-zx279133-${DEVICE}.manifest"
-            MANIFEST_PREFIX="zx279133"
+            M="${ROOT}/release/zwrt-zte-${SUBTARGET}-${DEVICE}.manifest"
+            MANIFEST_PREFIX="${SUBTARGET}"
             if [ ! -f "${M}" ]; then
-              M="${ROOT}/release/zwrt-zte-zx279132-${DEVICE}.manifest"
-              MANIFEST_PREFIX="zx279132"
-            fi
-            if [ ! -f "${M}" ]; then
-              M="$(ls "${ROOT}"/release/*.manifest 2>/dev/null | head -n 1 || true)"
+              M="$(ls "${ROOT}"/release/*-${DEVICE}.manifest 2>/dev/null | head -n 1 || true)"
               if [ -n "${M}" ]; then
                 MANIFEST_PREFIX="$(basename "${M}" | sed -n 's/^zwrt-zte-\(zx279[0-9]*\)-.*/\1/p')"
               fi
             fi
             if [ -n "${M}" ]; then
-              cp "${M}" "${RELDIR}/zwrt-zte-${MANIFEST_PREFIX:-zx279133}-${DEVICE}.manifest"
+              cp "${M}" "${RELDIR}/zwrt-zte-${MANIFEST_PREFIX:-${SUBTARGET}}-${DEVICE}.manifest"
             fi
             ( cd "${RELDIR}" && sha256sum * > sha256sums )
 
@@ -445,8 +500,9 @@ jobs:
             fi
 
             case "${DEVICE}" in
-              star_sg350h|star_sg651h|zte_f7005mv3|zte_f7005tv3|zte_f7015mv3|zte_f7015tv3|zte_f7015uv3b|zte_zxslc-sr1010|zte_zxslc-sr1010-max|cmdc_hx5-9salite|skyworth_sk-d840l|skyworth_sk-d840n|skyworth_sk-d841n|skyworth_sk-d849n-cu) WIFI_NOTE="本机型无无线模块，无 WiFi SSID / 密码" ;;
-              zte_g7615|zte_g7615v2|zte_g7615av5|zte_f7615mv3|zte_f7615mv30|zte_f7615tv3|zte_f7615uv3b) WIFI_NOTE="MT7916 Wi-Fi 6（mt76 驱动，随机型 profile 编入）：首次开机在 LuCI「网络 → 无线」设置 SSID / 密码" ;;
+              *-nowifi) WIFI_NOTE="NoWiFi 变体，本机型固件不含无线驱动" ;;
+              star_sg350h|star_sg651h|star_sg659hz|zte_f7005mv3|zte_f7005tv3|zte_f7015mv3|zte_f7015tv3|zte_f7015uv3b|zte_zxslc-sr1010|zte_zxslc-sr1010-max|zte_zxslc-sr7420|cmdc_hx5-9salite|cmdc_dcmg150|cmcc_fxm6000|skyworth_sk-d840l|skyworth_sk-d840n|skyworth_sk-d841n|skyworth_sk-d847n|skyworth_sk-d849l|skyworth_sk-d849n-cu|zte_g100l-cu|zte_g100p-17n3-256m|zte_g100s-17n3|zte_g1615-cmcc|zte_g7606v6|zte_g7611v2) WIFI_NOTE="本机型无无线模块，无 WiFi SSID / 密码" ;;
+              zte_g7615|zte_g7615a|zte_g7615v2|zte_g7615av5|zte_g100|zte_hx5_fm1pro|cmdc_hx5-fm1pro|zte_f7615mv3|zte_f7615mv30|zte_f7615tv3|zte_f7615uv3b) WIFI_NOTE="MT7916 Wi-Fi 6（mt76 驱动，随机型 profile 编入）：首次开机在 LuCI「网络 → 无线」设置 SSID / 密码" ;;
               zte_g7715v5) WIFI_NOTE="Wi-Fi 7（ath12k / QCN9274）；本机型当前仅出 initramfs 镜像" ;;
               *)           WIFI_NOTE="WiFi 以机型与实际配置为准（首次开机可在 LuCI 中设置）" ;;
             esac
@@ -458,8 +514,9 @@ jobs:
           | 项目 | 内容 |
           | --- | --- |
           | 机型 | \`${DEVICE}\` |
-          | 固件版本 | \`ImmortalWrt 25.12-v4.0-${BUILD_DATE}\`（ZWRT v4.0 / ZFP V4.0，next 分支，LuCI 系统信息里显示的就是这个版本号） |
-          | 源码 | \`fxfall/ZWRT@next\`（\`${SHA}\`） |
+          | Subtarget | \`${SUBTARGET}\` |
+          | 固件版本 | \`ImmortalWrt 25.12-v4.0-${BUILD_DATE}\`（ZWRT NNP 测试分支，LuCI 系统信息里显示的就是这个版本号） |
+          | 源码 | \`fxfall/ZWRT@nnp\`（\`${SHA}\`） |
           | 配置文件 | \`${CONFIG_FILE}\` |
           | 编译日期 | ${DATE_DISPLAY} |
           | 构建记录 | [Actions run #${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) |
@@ -481,10 +538,10 @@ jobs:
           - \`*-initramfs.itb\` / \`*-initramfs-factory.bin\`：内存启动 / 工厂救砖镜像（如本次产出）
           - 下载后请先核对 \`sha256sums\`，避免文件损坏
 
-          ## ZFP V4.0 自检
+          ## NNP 自检
 
-          本固件为 ZWRT v4.0（三层硬件加速 + 双 SoC 微码平权）。刷机后可在 SSH 执行
-          \`zwrt-ppu-selftest\` 一键核验各加速域状态（PASS / FAIL / SKIP）；提交 Issue 前请附上其输出。
+          本固件来自 ZWRT nnp 分支（Native NPU Programmable Microcode Offload）。刷机后可在 SSH 执行
+          \`nnp_direct_ft_selftest.sh\` 与 \`zwrt-ppu-selftest --all\` 核验各加速域状态（PASS / FAIL / SKIP）；提交 Issue 前请附上其输出。
           EOF
 
             # 附加插件说明以 manifest 真实包名为准；has_pkg 对虚拟包 miniupnpd 做别名映射。
@@ -560,7 +617,7 @@ jobs:
             } >> "${EXTRA_NOTE}"
 
             case "${DEVICE}" in
-              zte_g7615|zte_g7615v2|zte_g7615av5|zte_f7615mv3|zte_f7615mv30|zte_f7615tv3|zte_f7615uv3b) echo "- **WiFi 驱动**：next 主线 mt76（kmod-mt7915e + kmod-mt7916-firmware + wpad-openssl + zte-wlan-caldata，随机型 profile 自动编入），开源方案" >> "${EXTRA_NOTE}" ;;
+              zte_g7615|zte_g7615v2|zte_g7615av5|zte_f7615mv3|zte_f7615mv30|zte_f7615tv3|zte_f7615uv3b) echo "- **WiFi 驱动**：nnp 分支 mt76（kmod-mt7915e + kmod-mt7916-firmware + kmod-zte-nnp-wed + wpad-openssl + zte-wlan-caldata，随机型 profile 自动编入），开源方案" >> "${EXTRA_NOTE}" ;;
               zte_g7715v5) echo "- **WiFi 驱动**：Wi-Fi 7（ath12k + ath12k-firmware-qcn9274 + wpad-openssl，随机型 profile 自动编入）" >> "${EXTRA_NOTE}"
                 echo "- **注意**：G7715V5 当前仅提供 initramfs 内存镜像，无 sysupgrade 刷机包" >> "${EXTRA_NOTE}" ;;
             esac
