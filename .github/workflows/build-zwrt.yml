@@ -439,14 +439,25 @@ jobs:
           if [ "${ENABLE_CCACHE}" = "true" ]; then
             CCACHE_DIR="$PWD/.ccache" ccache -z || true
           fi
-          # 一条 make 编出所有已勾选机型的固件。
-          # 失败时不要退回 -j1（会把剩余包从并行变成单线程全量重编，Windows 上看到的就是几小时不动）；
-          # 用 -j2 V=s 重试：既保留详细错误日志，又让已完成的包直接复用，只重编失败/剩余部分。
+          # 一条 make 编出所有已勾选机型的固件；保持与旧流程一致，按 CPU 核数并行（runner 为 4 核）。
+          # 并行阶段失败时不要退回 -j1（会把剩余包从并行变成单线程全量重编）：
+          # 先用 -j2 V=s 重试，同时把最近失败包的 compile.txt 尾部打印出来，便于定位 glib2 等包的失败原因。
           JOBS=$(nproc)
-          echo "[build] 并行度 -j${JOBS}；失败后兜底 -j2 V=s"
+          echo "[build] 并行度 -j${JOBS}；失败后兜底 -j2 V=s 并打印最近失败包日志"
+          dump_failed_logs() {
+            echo "::group::最近失败的包编译日志"
+            find logs -name compile.txt -mmin -15 -print0 2>/dev/null \
+              | xargs -0 -r -I{} sh -c 'echo "--- {} ---"; tail -n 80 "{}"' || true
+            echo "::endgroup::"
+          }
           if ! make -j"${JOBS}"; then
-            echo "::warning::并行构建失败，改用 -j2 V=s 重试（会打印具体失败包日志）"
-            make -j2 V=s
+            echo "::warning::并行构建失败，先打印失败包日志，再用 -j2 V=s 重试"
+            dump_failed_logs
+            make -j2 V=s || {
+              echo "::error::编译失败，最近失败的包日志如下"
+              dump_failed_logs
+              exit 1
+            }
           fi
           if [ "${ENABLE_CCACHE}" = "true" ]; then
             echo "===== ccache 命中率统计 ====="
