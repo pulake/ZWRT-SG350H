@@ -185,6 +185,10 @@ jobs:
       # 缓存 staging_dir（交叉编译器/头文件）+ build_dir/host（host 工具）+ build_dir/toolchain-*（工具链中间产物）。
       # 这些目录不走 ccache，是每次编译里约 37 分钟固定成本的大头；缓存后 make 增量复用，二次编译大幅提速。
       # key 用源码短 SHA 隔离：同一提交复用；restore-keys 用前缀兜底，源码更新也能恢复旧工具链做增量编译。
+      # [nnp 分支隔离] staging_dir 里包含各包的 packages/*.list 文件清单；旧 next 分支缓存中的
+      # zte-core.list 记录了 ./usr/include/linux/zte_pon.h，nnp 分支该头文件改由 kmod-nnp 安装，
+      # 构建到 zte-core 时 clean-package.sh 会按旧 list 把新装的 zte_pon.h 删掉，导致后面
+      # zte-pon-tools 报 linux/zte_pon.h: No such file or directory。改用 nnp 独立前缀，避免复用旧分支 staging。
       - name: Restore toolchain cache
         uses: actions/cache@v4
         with:
@@ -192,9 +196,9 @@ jobs:
             zwrt/staging_dir
             zwrt/build_dir/host
             zwrt/build_dir/toolchain-*
-          key: zwrt-toolchain-${{ steps.zwrt.outputs.sha }}
+          key: zwrt-toolchain-nnp-${{ steps.zwrt.outputs.sha }}
           restore-keys: |
-            zwrt-toolchain-
+            zwrt-toolchain-nnp-
 
       - name: Add custom feeds / plugins
         working-directory: zwrt
