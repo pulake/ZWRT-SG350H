@@ -755,10 +755,22 @@ jobs:
             # release 删掉后 tag 可能仍残留，显式删一次远程 tag 兜底
             git push origin --delete "refs/tags/${TAG}" >/dev/null 2>&1 || true
 
-            gh release create "${TAG}" --target "${GITHUB_SHA}" \
+            # 正常情况下把 tag 指向本次构建的 GITHUB_SHA。
+            # 但 GitHub 对 GITHUB_TOKEN 有限制：若构建期间默认分支又推送了新的 workflow 文件，
+            # 用旧提交作为 target_commitish 创建 Release 会返回 403 Resource not accessible by integration。
+            # 遇到这种情况时删除可能残留的 tag，回退为不指定 target（默认分支 HEAD）重试。
+            if ! gh release create "${TAG}" --target "${GITHUB_SHA}" \
               --title "ZWRT ${DEVICE} 固件 ${DATE_DISPLAY}" \
               --notes-file "${NOTES}" \
-              $(find . -maxdepth 1 -type f -printf '%f\n')
+              $(find . -maxdepth 1 -type f -printf '%f\n'); then
+              echo "::warning::带 --target ${GITHUB_SHA} 创建 Release 失败，回退到默认分支 HEAD 重试"
+              gh release delete "${TAG}" --yes --cleanup-tag >/dev/null 2>&1 || true
+              git push origin --delete "refs/tags/${TAG}" >/dev/null 2>&1 || true
+              gh release create "${TAG}" \
+                --title "ZWRT ${DEVICE} 固件 ${DATE_DISPLAY}" \
+                --notes-file "${NOTES}" \
+                $(find . -maxdepth 1 -type f -printf '%f\n')
+            fi
             echo "::notice::已发布 ${TAG}"
             cd "${ROOT}"
           done
