@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       devices:
-        description: "机型：可填一个或多个同 subtarget 的机型（逗号分隔，如 star_sg350h,zte_f7005mv3）；填 all 表示当前配置对应 subtarget 的全部机型；留空则从 config_file 的机型行自动读取。nnp 分支已拆分 zx279133（SG350H 等 53 个 profile）与 zx279132（G7615/G7615A/G100 等 10 个 profile）两个独立 subtarget，单次构建不能混选，跨平台请分两次运行"
+        description: "机型：可填一个或多个同 subtarget 的机型（逗号分隔，如 star_sg350h,zte_f7005mv3）；填 all 表示当前配置对应 subtarget 的全部机型；留空则从 config_file 的机型行自动读取。master 分支包含 zx279133（SG350H 等 55 个 profile）与 zx279132（G7615/G7615A/G100 等 11 个 profile）两个独立 subtarget，单次构建不能混选，跨平台请分两次运行"
         required: false
         type: string
         default: ""
@@ -55,11 +55,11 @@ jobs:
           set -e
           echo "=== 收到的输入：devices='${RAW}'，config_file='${CONFIG_FILE}' ==="
 
-          DEV_ZX279133="cmcc_fxm6000 cmcc_fxm6000-nowifi cmdc_dcmg150 cmdc_dcmg150-nowifi cmdc_hx5-9salite skyworth_sk-d840l skyworth_sk-d840n skyworth_sk-d841n skyworth_sk-d847n skyworth_sk-d847n-nowifi skyworth_sk-d849l skyworth_sk-d849l-nowifi skyworth_sk-d849n-cu skyworth_sk-d849n-cu-nowifi star_sg350h star_sg651h star_sg659hz star_sg659hz-nowifi zte_f7005mv3 zte_f7005tv3 zte_f7015mv3 zte_f7015tv3 zte_f7015uv3b zte_f7615mv3 zte_f7615mv3-nowifi zte_f7615mv30 zte_f7615mv30-nowifi zte_f7615tv3 zte_f7615tv3-nowifi zte_f7615uv3b zte_f7615uv3b-nowifi zte_g100l-cu zte_g100l-cu-nowifi zte_g100p-17n3-256m zte_g100p-17n3-256m-nowifi zte_g100s-17n3 zte_g100s-17n3-nowifi zte_g1615-cmcc zte_g1615-cmcc-nowifi zte_g7606v6 zte_g7606v6-nowifi zte_g7611v2 zte_g7611v2-nowifi zte_g7615av5 zte_g7615av5-nowifi zte_g7615v2 zte_g7615v2-nowifi zte_g7715v5 zte_g7715v5-nowifi zte_zxslc-sr1010 zte_zxslc-sr1010-max zte_zxslc-sr7420 zte_zxslc-sr7420-nowifi"
-          DEV_ZX279132="cmdc_hx5-fm1pro cmdc_hx5-fm1pro-nowifi zte_g100 zte_g100-nowifi zte_g7615 zte_g7615-nowifi zte_g7615a zte_g7615a-nowifi zte_hx5_fm1pro zte_hx5_fm1pro-nowifi"
+          DEV_ZX279133="cmcc_fxm6000 cmcc_fxm6000-nowifi cmdc_dcmg150 cmdc_dcmg150-nowifi cmdc_hx5-9salite skyworth_sk-d840l skyworth_sk-d840n skyworth_sk-d841n skyworth_sk-d847n skyworth_sk-d847n-nowifi skyworth_sk-d849l skyworth_sk-d849l-nowifi skyworth_sk-d849n-cm skyworth_sk-d849n-cu skyworth_sk-d849n-cu-nowifi star_sg350h star_sg651h star_sg659hz star_sg659hz-nowifi zte_f7005mv3 zte_f7005tv3 zte_f7015mv3 zte_f7015tv3 zte_f7015uv3b zte_f7615mv3 zte_f7615mv3-nowifi zte_f7615mv30 zte_f7615mv30-nowifi zte_f7615tv3 zte_f7615tv3-nowifi zte_f7615uv3b zte_f7615uv3b-nowifi zte_g100l-cu zte_g100l-cu-nowifi zte_g100p-17n3-256m zte_g100p-17n3-256m-nowifi zte_g100s-17n3 zte_g100s-17n3-nowifi zte_g1615-cmcc zte_g1615-cmcc-nowifi zte_g7606v6 zte_g7606v6-nowifi zte_g7611v2 zte_g7611v2-nowifi zte_g7615av5 zte_g7615av5-nowifi zte_g7615v2 zte_g7615v2-nowifi zte_g7715v5 zte_g7715v5-nowifi zte_g7716v6 zte_zxslc-sr1010 zte_zxslc-sr1010-max zte_zxslc-sr7420 zte_zxslc-sr7420-nowifi"
+          DEV_ZX279132="cmdc_hx5-fm1pro cmdc_hx5-fm1pro-nowifi zte_g100 zte_g100-nowifi zte_g301 zte_g7615 zte_g7615-nowifi zte_g7615a zte_g7615a-nowifi zte_hx5_fm1pro zte_hx5_fm1pro-nowifi"
           ALLOWED=" ${DEV_ZX279133} ${DEV_ZX279132} "
 
-          # 读取配置文件声明的 subtarget（nnp 分支拆分为 zx279133 / zx279132）
+          # 读取配置文件声明的 subtarget（master 分支包含 zx279133 / zx279132）
           CONFIG_SUBTARGET=""
           if grep -q '^CONFIG_TARGET_zte_zx279133=y' "${CONFIG_FILE}" 2>/dev/null; then
             CONFIG_SUBTARGET="zx279133"
@@ -118,7 +118,7 @@ jobs:
           done
           [ -n "${DEVICES}" ] || { echo "::error::未解析到任何机型"; exit 1; }
           if [ "$(echo ${DEV_SUBTARGETS} | wc -w)" -gt 1 ]; then
-            echo "::error::所选机型横跨 ${DEV_SUBTARGETS} 两个 subtarget，nnp 分支单次构建只能选择一个 subtarget；请分两次运行（例如 devices=star_sg350h 与 devices=zte_g7615）"
+            echo "::error::所选机型横跨 ${DEV_SUBTARGETS} 两个 subtarget，master 分支单次构建只能选择一个 subtarget；请分两次运行（例如 devices=star_sg350h 与 devices=zte_g7615）"
             exit 1
           fi
           SUBTARGET="${DEV_SUBTARGETS:-${CONFIG_SUBTARGET:-zx279133}}"
@@ -149,7 +149,7 @@ jobs:
             subversion swig texinfo time uglifyjs upx-ucl unzip vim wget xmlto xsltproc xxd \
             zlib1g-dev zstd
 
-      - name: Clone fxfall/ZWRT (nnp)
+      - name: Clone fxfall/ZWRT (master)
         id: zwrt
         env:
           # fwupdate 靠固件里的 DISTRIB_REVISION 与 Release 资产名尾部的版本号比对来检测更新。
@@ -159,7 +159,7 @@ jobs:
           RUN_NUM: ${{ github.run_number }}
         run: |
           # 取最近 50 个提交，用于把每个源码文件的 mtime 还原为它最后一次被修改的提交时间。
-          git clone --depth=50 -b nnp https://github.com/fxfall/ZWRT.git zwrt
+          git clone --depth=50 -b master https://github.com/fxfall/ZWRT.git zwrt
           # actions/checkout/clone 会把所有源码 mtime 重置为当前时间，OpenWrt 的 timestamp.pl
           # 因此认为所有 tools/toolchain/target 都比缓存里的 stamp 新，缓存恢复后仍全量重编
           # （实测 build_dir/host 已缓存，tools 仍重编约 14~16 分钟）。
@@ -228,10 +228,11 @@ jobs:
       # 缓存 staging_dir（交叉编译器/头文件）+ build_dir/host（host 工具）+ build_dir/toolchain-*（工具链中间产物）。
       # 这些目录不走 ccache，是每次编译里约 37 分钟固定成本的大头；缓存后 make 增量复用，二次编译大幅提速。
       # key 用源码短 SHA 隔离：同一提交复用；restore-keys 用前缀兜底，源码更新也能恢复旧工具链做增量编译。
-      # [nnp 分支隔离] staging_dir 里包含各包的 packages/*.list 文件清单；旧 next 分支缓存中的
-      # zte-core.list 记录了 ./usr/include/linux/zte_pon.h，nnp 分支该头文件改由 kmod-nnp 安装，
+      # [缓存前缀沿用 nnp] staging_dir 里包含各包的 packages/*.list 文件清单；旧 next 分支缓存中的
+      # zte-core.list 记录了 ./usr/include/linux/zte_pon.h，nnp/master 分支该头文件改由 kmod-nnp 安装，
       # 构建到 zte-core 时 clean-package.sh 会按旧 list 把新装的 zte_pon.h 删掉，导致后面
-      # zte-pon-tools 报 linux/zte_pon.h: No such file or directory。改用 nnp 独立前缀，避免复用旧分支 staging。
+      # zte-pon-tools 报 linux/zte_pon.h: No such file or directory。沿用 nnp 独立前缀直接复用已保存的
+      # toolchain 缓存，同时避免复用旧 next 分支 staging。
       - name: Restore toolchain cache
         uses: actions/cache@v4
         with:
@@ -321,7 +322,7 @@ jobs:
           # 与 VIKINGYFY/OpenWRT-CI 同理：启用多机型模式，同一 .config 里逐个勾选
           # CONFIG_TARGET_DEVICE_<target>_<sub>_DEVICE_<机型>=y，一次 make 就会把所选全部机型的固件一起编出来
           # （旧写法 CONFIG_TARGET_<target>_<sub>_DEVICE_xxx 是单选 choice，只能选一个，必须清掉）
-          # nnp 分支把 zx279133 / zx279132 拆为两个独立 subtarget，这里按本次解析结果只保留一个。
+          # master 分支把 zx279133 / zx279132 拆为两个独立 subtarget，这里按本次解析结果只保留一个。
           sed -i -e '/^CONFIG_TARGET_zte_zx279133=y$/d' \
                  -e '/^CONFIG_TARGET_zte_zx279132=y$/d' \
                  -e '/^CONFIG_TARGET_zte_zx279133_DEVICE_/d' \
@@ -412,11 +413,11 @@ jobs:
           make download -j8 || make -j1 download V=s
           find dl -size -1024c -exec rm -f {} \;
 
-      - name: Patch upstream nnp build issues
+      - name: Patch upstream build issues (zte-pon-tools)
         working-directory: zwrt
         run: |
           set -e
-          # [本地 CI 补丁，非上游流程] nnp 当前把 zte_pon.h 安装到
+          # [本地 CI 补丁，非上游流程] master 当前把 zte_pon.h 安装到
           # $(STAGING_DIR)/usr/include/linux/zte_pon.h，但 zte-pon-tools 的
           # Makefile 没有把 staging include 路径加进 TARGET_CPPFLAGS，干净构建
           # 会报 fatal error: linux/zte_pon.h: No such file or directory。
@@ -424,7 +425,7 @@ jobs:
           MF=package/zte/zte-pon-tools/Makefile
           if ! grep -q '^TARGET_CPPFLAGS += -I\$(STAGING_DIR)/usr/include$' "$MF"; then
             sed -i '/^include \$(INCLUDE_DIR)\/package.mk$/a\
-          # [local nnp build fix] find linux/zte_pon.h staged by kmod-nnp\
+          # [local build fix] find linux/zte_pon.h staged by kmod-nnp\
           TARGET_CPPFLAGS += -I$(STAGING_DIR)/usr/include' "$MF"
           fi
           grep -q '^TARGET_CPPFLAGS += -I\$(STAGING_DIR)/usr/include$' "$MF"
@@ -566,7 +567,7 @@ jobs:
             for f in "${ROOT}"/release/*-"${DEVICE}-${BUILD_DATE}"-*; do
               [ -f "${f}" ] && cp "${f}" "${RELDIR}/"
             done
-            # manifest：nnp 当前每个 subtarget 产出一份 zwrt-zte-<subtarget>.manifest；
+            # manifest：master 当前每个 subtarget 产出一份 zwrt-zte-<subtarget>.manifest；
             # 依次兼容「带机型」「带 subtarget」「仅带机型」三种命名，保留实际上游前缀
             M="${ROOT}/release/zwrt-zte-${SUBTARGET}-${DEVICE}.manifest"
             MANIFEST_PREFIX="${SUBTARGET}"
@@ -615,8 +616,8 @@ jobs:
           | --- | --- |
           | 机型 | \`${DEVICE}\` |
           | Subtarget | \`${SUBTARGET}\` |
-          | 固件版本 | \`ImmortalWrt 25.12-v4.0-${BUILD_DATE}\`（ZWRT NNP 测试分支，LuCI 系统信息里显示的就是这个版本号） |
-          | 源码 | \`fxfall/ZWRT@nnp\`（\`${SHA}\`） |
+          | 固件版本 | \`ImmortalWrt 25.12-v4.0-${BUILD_DATE}\`（ZWRT master 分支，LuCI 系统信息里显示的就是这个版本号） |
+          | 源码 | \`fxfall/ZWRT@master\`（\`${SHA}\`） |
           | 配置文件 | \`${CONFIG_FILE}\` |
           | 编译日期 | ${DATE_DISPLAY} |
           | 构建记录 | [Actions run #${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) |
@@ -640,7 +641,7 @@ jobs:
 
           ## NNP 自检
 
-          本固件来自 ZWRT nnp 分支（Native NPU Programmable Microcode Offload）。刷机后可在 SSH 执行
+          本固件来自 ZWRT master 分支（Native NPU Programmable Microcode Offload）。刷机后可在 SSH 执行
           \`nnp_direct_ft_selftest.sh\` 与 \`zwrt-ppu-selftest --all\` 核验各加速域状态（PASS / FAIL / SKIP）；提交 Issue 前请附上其输出。
           EOF
 
@@ -717,9 +718,10 @@ jobs:
             } >> "${EXTRA_NOTE}"
 
             case "${DEVICE}" in
-              zte_g7615|zte_g7615v2|zte_g7615av5|zte_f7615mv3|zte_f7615mv30|zte_f7615tv3|zte_f7615uv3b) echo "- **WiFi 驱动**：nnp 分支 mt76（kmod-mt7915e + kmod-mt7916-firmware + kmod-zte-nnp-wed + wpad-openssl + zte-wlan-caldata，随机型 profile 自动编入），开源方案" >> "${EXTRA_NOTE}" ;;
+              zte_g7615|zte_g7615v2|zte_g7615av5|zte_f7615mv3|zte_f7615mv30|zte_f7615tv3|zte_f7615uv3b|zte_g301|skyworth_sk-d849n-cm) echo "- **WiFi 驱动**：master 分支 mt76（kmod-mt7915e + kmod-mt7916-firmware + kmod-zte-nnp-wed + wpad-openssl + zte-wlan-caldata，随机型 profile 自动编入），开源方案" >> "${EXTRA_NOTE}" ;;
               zte_g7715v5) echo "- **WiFi 驱动**：Wi-Fi 7（ath12k + ath12k-firmware-qcn9274 + wpad-openssl，随机型 profile 自动编入）" >> "${EXTRA_NOTE}"
                 echo "- **注意**：G7715V5 当前仅提供 initramfs 内存镜像，无 sysupgrade 刷机包" >> "${EXTRA_NOTE}" ;;
+              zte_g7716v6) echo "- **WiFi 驱动**：Wi-Fi 7（ath12k + ath12k-firmware-qcn9274 + wpad-openssl，随机型 profile 自动编入），开源方案" >> "${EXTRA_NOTE}" ;;
             esac
 
             if [ -s "${EXTRA_NOTE}" ]; then
