@@ -158,15 +158,47 @@ jobs:
           # 用 run_number 作递增数字，让每次编译的 revision 都是 r<run号>-<sha>，fwupdate 才能正确报新版本。
           RUN_NUM: ${{ github.run_number }}
         run: |
-          git clone --depth=1 -b nnp https://github.com/fxfall/ZWRT.git zwrt
-          # actions/checkout 会把所有源码 mtime 重置为当前时间，OpenWrt 的 timestamp.pl
+          # 取最近 50 个提交，用于把每个源码文件的 mtime 还原为它最后一次被修改的提交时间。
+          git clone --depth=50 -b nnp https://github.com/fxfall/ZWRT.git zwrt
+          # actions/checkout/clone 会把所有源码 mtime 重置为当前时间，OpenWrt 的 timestamp.pl
           # 因此认为所有 tools/toolchain/target 都比缓存里的 stamp 新，缓存恢复后仍全量重编
           # （实测 build_dir/host 已缓存，tools 仍重编约 14~16 分钟）。
-          # 这里把主仓库源码 mtime 还原为上游 commit 时间：同一提交再次构建时旧于缓存 stamp，
-          # 可直接跳过；上游提交更新后 commit 时间新于旧 stamp，仍会正常触发重编，不掩盖改动。
-          COMMIT_TS=$(git -C zwrt log -1 --format=%ct)
-          find zwrt -path zwrt/.git -prune -o -type f -exec touch -d "@${COMMIT_TS}" {} +
-          echo "[cache] 已将源码 mtime 设为上游 commit 时间：$(date -u -d "@${COMMIT_TS}" +'%Y-%m-%d %H:%M:%S UTC')"
+          # 按文件还原真实最后修改时间（git-restore-mtime 的最小实现）：未改动子树保持旧 mtime，
+          # 可复用缓存；本次改动到的文件/目录 mtime 变新，仍会正确触发重编，不掩盖上游改动。
+          python3 - <<'PY_RESTORE_MTIME'
+          import os, subprocess
+          repo = "zwrt"
+          depth_log = subprocess.check_output(
+              ["git", "-C", repo, "log", "-50", "--format=@%ct", "--name-only"],
+              text=True, errors="ignore",
+          )
+          ts = None
+          oldest = None
+          latest = {}
+          for line in depth_log.splitlines():
+              if line.startswith("@") and line[1:].isdigit():
+                  ts = int(line[1:])
+                  oldest = ts if oldest is None else min(oldest, ts)
+              elif line.strip() and ts is not None:
+                  # git log 从新到旧输出；同一路径首次出现即最后一次修改时间
+                  latest.setdefault(line.strip(), ts)
+          fallback = oldest or int(subprocess.check_output(
+              ["git", "-C", repo, "log", "-1", "--format=%ct"], text=True).strip())
+          files = subprocess.check_output(
+              ["git", "-C", repo, "ls-files", "-z"]).decode("utf-8", "ignore").split("\0")
+          changed = 0
+          for rel in files:
+              if not rel:
+                  continue
+              path = os.path.join(repo, rel)
+              try:
+                  mt = latest.get(rel, fallback)
+                  os.utime(path, (mt, mt))
+                  changed += 1
+              except FileNotFoundError:
+                  pass
+          print(f"[cache] 按最后提交时间还原 {changed} 个源码文件 mtime（历史窗口 50 提交）")
+          PY_RESTORE_MTIME
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           DISPLAY=$(TZ='Asia/Shanghai' date +'%Y-%m-%d')
