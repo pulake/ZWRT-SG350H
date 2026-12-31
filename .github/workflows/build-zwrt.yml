@@ -9,9 +9,13 @@ on:
         type: string
         default: ""
       config_file:
-        description: "配置文件路径"
+        description: "编译配置文件"
         required: true
+        type: choice
         default: "configs/my.config"
+        options:
+          - "configs/my.config"
+          - "configs/my-wifi.config"
       enable_ccache:
         description: "启用 ccache + dl 缓存加速（首次建缓存，后续编译大幅提速）"
         type: boolean
