@@ -17,7 +17,7 @@ on:
           - "configs/my.config"
           - "configs/my-wifi.config"
       enable_ccache:
-        description: "启用 ccache + dl 缓存加速（首次建缓存，后续编译大幅提速）"
+        description: "启用本地 ccache 加速（不再跨 run 缓存 .ccache 与 dl，配额让给目标包构建目录）"
         type: boolean
         default: true
       all_kmods:
@@ -42,9 +42,9 @@ jobs:
       # 按编译器内容哈希校验（避免 CI 每次重建 toolchain 时间戳变化导致 ccache 失效）
       CCACHE_COMPILERCHECK: content
       CCACHE_SLOPPINESS: file_macro,locale,time_macros
-      # ccache 从 2G 提到 4G：2G 在完整包集下会频繁清理（单次构建出现过 1000+ 次 cleanup），
-      # 命中率只有约 30%；4G 可覆盖同一提交/相邻提交的大部分对象。
-      CCACHE_MAXSIZE: 4G
+      # 不再跨 run 保存 .ccache，缓存配额改给 build_dir/target-* 包构建目录；
+      # 本 run 内如需失败重试加速，仍可用本地 ccache，限制 1G 避免写满磁盘。
+      CCACHE_MAXSIZE: 1G
 
     steps:
       - name: Checkout config repo
@@ -165,10 +165,11 @@ jobs:
           # 取最近 50 个提交，用于把每个源码文件的 mtime 还原为它最后一次被修改的提交时间。
           git clone --depth=50 -b master https://github.com/fxfall/ZWRT.git zwrt
           # actions/checkout/clone 会把所有源码 mtime 重置为当前时间，OpenWrt 的 timestamp.pl
-          # 因此认为所有 tools/toolchain/target 都比缓存里的 stamp 新，缓存恢复后仍全量重编
-          # （实测 build_dir/host 已缓存，tools 仍重编约 14~16 分钟）。
-          # 按文件还原真实最后修改时间（git-restore-mtime 的最小实现）：未改动子树保持旧 mtime，
-          # 可复用缓存；本次改动到的文件/目录 mtime 变新，仍会正确触发重编，不掩盖上游改动。
+          # 和 .prepared 的 mtime 哈希因此认为所有 tools/toolchain/target 都比缓存里的 stamp 新，
+          # 缓存恢复后仍会全量重编。这里按最近 50 个提交还原每个源码文件的最后修改时间；
+          # 未出现在最近 50 个提交里的文件统一使用固定旧时间（1970-01-01 00:00:01），
+          # 不能再用「窗口内最老提交时间」兜底——上游提交频繁时窗口前移会让兜底时间不断变新，
+          # 导致所有旧文件的 mtime 和 .prepared 哈希每个 run 都变，包构建缓存无法命中。
           python3 - <<'PY_RESTORE_MTIME'
           import os, subprocess
           repo = "zwrt"
@@ -177,17 +178,14 @@ jobs:
               text=True, errors="ignore",
           )
           ts = None
-          oldest = None
           latest = {}
           for line in depth_log.splitlines():
               if line.startswith("@") and line[1:].isdigit():
                   ts = int(line[1:])
-                  oldest = ts if oldest is None else min(oldest, ts)
               elif line.strip() and ts is not None:
                   # git log 从新到旧输出；同一路径首次出现即最后一次修改时间
                   latest.setdefault(line.strip(), ts)
-          fallback = oldest or int(subprocess.check_output(
-              ["git", "-C", repo, "log", "-1", "--format=%ct"], text=True).strip())
+          fallback = 1
           files = subprocess.check_output(
               ["git", "-C", repo, "ls-files", "-z"]).decode("utf-8", "ignore").split("\0")
           changed = 0
@@ -201,8 +199,11 @@ jobs:
                   changed += 1
               except FileNotFoundError:
                   pass
-          print(f"[cache] 按最后提交时间还原 {changed} 个源码文件 mtime（历史窗口 50 提交）")
+          print(f"[cache] 按最后提交时间还原 {changed} 个源码文件 mtime（窗口外固定为 {fallback}）")
           PY_RESTORE_MTIME
+          # tools/toolchain 源码树签名：SG350H / G7615 共用同一份工具链缓存，避免两个并发 job 各存一份。
+          TOOLCHAIN_SIG=$(git -C zwrt rev-parse HEAD:tools HEAD:toolchain | sha256sum | cut -c1-16)
+          echo "toolchain_sig=${TOOLCHAIN_SIG}" >> "$GITHUB_OUTPUT"
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           DISPLAY=$(TZ='Asia/Shanghai' date +'%Y-%m-%d')
@@ -215,51 +216,75 @@ jobs:
           echo "display=${DISPLAY}" >> "$GITHUB_OUTPUT"
           echo "rev=${REV}" >> "$GITHUB_OUTPUT"
 
-      # 必须在 git clone 之后恢复缓存，否则非空 zwrt/ 目录会导致 git clone 失败
-      - name: Restore ccache & dl cache
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
-        uses: actions/cache@v4
-        with:
-          path: |
-            zwrt/.ccache
-            zwrt/dl
-          # key 带 run_id 保证每次成功构建都刷新缓存；restore-keys 按前缀恢复上一代。
-          # 构建成功后会先删除旧代缓存再保存新代，避免 10 GB 配额里堆积多份 2~4 GB 归档。
-          key: zwrt-ccache-${{ github.run_id }}
-          restore-keys: |
-            zwrt-ccache-
-
-      # 缓存 staging_dir（交叉编译器/头文件）+ build_dir/host（host 工具）+ build_dir/toolchain-*（工具链中间产物）。
-      # 这些目录不走 ccache，是每次编译里约 37 分钟固定成本的大头；缓存后 make 增量复用，二次编译大幅提速。
-      # key 用源码短 SHA 隔离：同一提交复用；restore-keys 用前缀兜底，源码更新也能恢复旧工具链做增量编译。
-      # [缓存前缀沿用 nnp] staging_dir 里包含各包的 packages/*.list 文件清单；旧 next 分支缓存中的
-      # zte-core.list 记录了 ./usr/include/linux/zte_pon.h，nnp/master 分支该头文件改由 kmod-nnp 安装，
-      # 构建到 zte-core 时 clean-package.sh 会按旧 list 把新装的 zte_pon.h 删掉，导致后面
-      # zte-pon-tools 报 linux/zte_pon.h: No such file or directory。沿用 nnp 独立前缀直接复用已保存的
-      # toolchain 缓存，同时避免复用旧 next 分支 staging。
-      - name: Restore toolchain cache
-        uses: actions/cache@v4
+      # 缓存目录分成两类：
+      # 1) base：交叉工具链 + host 工具。SG350H 与 G7615 共用同一份 key，不再每个 run 存一份重复归档。
+      # 2) pkg：按 subtarget 隔离的 target 包构建目录 + 目标 staging。
+      #    OpenWrt 的 .prepared/.configured/.built 在 build_dir/target-*/<pkg>/ 内，
+      #    .pkgdir/*.installed 与 staging_dir/target-*/stamp/.pkg_installed 也在 target 目录；
+      #    不缓存这些目录时，所有目标包每次都会完整重编。
+      # .ccache 与 dl 不再跨 run 缓存，把 10 GB 配额让给包构建目录（dl 重新下载约 30 秒）。
+      # 首次切换到新缓存布局时尝试复用旧版 toolchain 缓存，避免一次性全量重编工具链；
+      # 旧缓存包含整个 staging_dir，恢复后立刻删掉 target 目录，只保留 host/toolchain 部分。
+      - name: Restore legacy toolchain cache (one-time migration)
+        continue-on-error: true
+        uses: actions/cache/restore@v4
         with:
           path: |
             zwrt/staging_dir
             zwrt/build_dir/host
             zwrt/build_dir/toolchain-*
-          # 不再用源码 SHA 作为精确 key（上游每天更新会让 key 每次变化、旧归档也留在配额里）；
-          # 改由 rolling key + 构建成功后清理旧代控制容量。
-          key: zwrt-toolchain-nnp-${{ github.run_id }}
+          key: zwrt-legacy-toolchain-unused
           restore-keys: |
             zwrt-toolchain-nnp-
 
-      - name: Restore kernel build cache
-        uses: actions/cache@v4
+      - name: Drop legacy target staging
+        run: |
+          rm -rf zwrt/staging_dir/target-* zwrt/staging_dir/root-* 2>/dev/null || true
+
+      # 同样一次性复用旧版内核缓存，避免首次切换布局时额外重编内核。
+      - name: Restore legacy kernel cache (one-time migration)
+        continue-on-error: true
+        uses: actions/cache/restore@v4
         with:
-          # 只缓存 Linux 内核构建目录（约 15 分钟/次的固定成本），不缓存整个 target build_dir，
-          # 避免单份归档过大挤占 10 GB 配额。按 subtarget 隔离，SG350H 与 G7615 互不覆盖。
           path: |
             zwrt/build_dir/target-*/linux-zte_*
-          key: zwrt-kernel-${{ steps.parse.outputs.subtarget }}-${{ github.run_id }}
+          key: zwrt-legacy-kernel-unused
           restore-keys: |
             zwrt-kernel-${{ steps.parse.outputs.subtarget }}-
+
+      - name: Restore shared toolchain & host cache
+        id: base_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            zwrt/build_dir/host
+            zwrt/build_dir/toolchain-*
+            zwrt/staging_dir/host
+            zwrt/staging_dir/toolchain-*
+          key: zwrt-base-${{ steps.zwrt.outputs.toolchain_sig }}
+          restore-keys: |
+            zwrt-base-
+
+      - name: Restore package build cache
+        id: pkg_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            zwrt/build_dir/target-*
+            zwrt/build_dir/hostpkg
+            zwrt/staging_dir/target-*
+            zwrt/staging_dir/hostpkg
+          key: zwrt-pkg-${{ steps.parse.outputs.subtarget }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            zwrt-pkg-${{ steps.parse.outputs.subtarget }}-
+
+      - name: Reset rootfs staging
+        run: |
+          # 每个 run 的 DISTRIB_REVISION 都不同，旧 rootfs 目录不能复用；
+          # 只清 root-*，保留包构建目录与 .pkgdir，让包从缓存产物重新装入本次 rootfs（不重编）。
+          rm -rf zwrt/build_dir/target-*/root-* \
+                 zwrt/build_dir/target-*/root.orig-* \
+                 zwrt/staging_dir/target-*/root-* 2>/dev/null || true
 
       - name: Add custom feeds / plugins
         working-directory: zwrt
@@ -303,6 +328,52 @@ jobs:
           else
             echo "::warning::luci-app-rtp2httpd 未从 rtp2httpd feed 安装，检查 feeds.conf.default 首行"
           fi
+
+      - name: Normalize feed source mtimes
+        run: |
+          # scripts/feeds 每次都是 depth=1 新鲜 clone，文件 mtime 是当前时间；
+          # 不归一化的话，缓存里的包 .prepared 哈希和 timestamp.pl 都会认为源码变了，
+          # 目标包构建目录缓存（缓存了所有目标的 .built/.pkgdir）就会全部失效。
+          # 同一 feed commit 下统一设为该 commit 时间，内容不变时 mtime 稳定；feed 更新到新
+          # commit 时时间变化，仍能触发对应包重编。
+          python3 - <<'PY_FEED_MTIME'
+          import os, subprocess
+          feed_root = "zwrt/feeds"
+          if not os.path.isdir(feed_root):
+              raise SystemExit(0)
+          total = 0
+          for name in sorted(os.listdir(feed_root)):
+              repo = os.path.join(feed_root, name)
+              if not os.path.isdir(os.path.join(repo, ".git")):
+                  continue
+              try:
+                  ts = int(subprocess.check_output(
+                      ["git", "-C", repo, "log", "-1", "--format=%ct"],
+                      text=True).strip())
+                  files = subprocess.check_output(
+                      ["git", "-C", repo, "ls-files", "-z"]).decode("utf-8", "ignore").split("\0")
+              except subprocess.CalledProcessError:
+                  continue
+              count = 0
+              for rel in files:
+                  if not rel:
+                      continue
+                  path = os.path.join(repo, rel)
+                  if not os.path.lexists(path):
+                      continue
+                  try:
+                      os.utime(path, (ts, ts), follow_symlinks=False)
+                      count += 1
+                  except OSError:
+                      try:
+                          os.utime(path, (ts, ts))
+                          count += 1
+                      except OSError:
+                          pass
+              total += count
+              print(f"[cache] feed 源码 mtime 归一化: {name} -> {ts} ({count} 个文件)")
+          print(f"[cache] feed 源码 mtime 归一化完成，共 {total} 个文件")
+          PY_FEED_MTIME
 
       - name: Apply .config
         env:
@@ -495,6 +566,45 @@ jobs:
           else
             echo "版本号已写入（${FOUND} 份 rootfs）：ImmortalWrt 25.12-v4.0-${BUILD_DATE} / ${REV}"
           fi
+
+      - name: Trim rootfs staging & report cache sizes
+        if: success()
+        run: |
+          # 镜像已经生成，cache 不需要保存旧 rootfs 目录；清掉可显著减小包缓存归档，
+          # 下一轮由 Reset rootfs staging 再重建 rootfs，包本身仍从 .pkgdir 直接装入。
+          rm -rf zwrt/build_dir/target-*/root-* \
+                 zwrt/build_dir/target-*/root.orig-* \
+                 zwrt/staging_dir/target-*/root-* 2>/dev/null || true
+          du -sh zwrt/build_dir/target-* zwrt/staging_dir/target-* \
+                 zwrt/build_dir/hostpkg zwrt/staging_dir/hostpkg \
+                 zwrt/build_dir/host zwrt/build_dir/toolchain-* \
+                 zwrt/staging_dir/host zwrt/staging_dir/toolchain-* 2>/dev/null || true
+
+      - name: Save shared toolchain & host cache
+        id: save_base
+        if: success() && steps.base_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            zwrt/build_dir/host
+            zwrt/build_dir/toolchain-*
+            zwrt/staging_dir/host
+            zwrt/staging_dir/toolchain-*
+          key: zwrt-base-${{ steps.zwrt.outputs.toolchain_sig }}
+
+      - name: Save package build cache
+        id: save_pkg
+        if: success()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            zwrt/build_dir/target-*
+            zwrt/build_dir/hostpkg
+            zwrt/staging_dir/target-*
+            zwrt/staging_dir/hostpkg
+          key: zwrt-pkg-${{ steps.parse.outputs.subtarget }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Collect artifacts
         env:
@@ -793,24 +903,64 @@ jobs:
           done
 
       - name: Prune old ZWRT caches
-        if: success()
+        # 只有本次包缓存已成功写入才清理旧缓存；发布失败也执行清理，避免旧归档堆积。
+        if: always() && steps.save_pkg.outcome == 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SUBTARGET: ${{ steps.parse.outputs.subtarget }}
+          PKG_KEY: zwrt-pkg-${{ steps.parse.outputs.subtarget }}-${{ github.run_id }}-${{ github.run_attempt }}
+          BASE_KEY: zwrt-base-${{ steps.zwrt.outputs.toolchain_sig }}
+          RUN_STARTED_AT: ${{ github.run_started_at }}
         run: |
-          # 必须在 actions/cache 的 post-save 之前删除旧代：否则 key 带 run_id 会每跑一次
-          # 新增一份 ccache（2.7 GB+）+ toolchain（1.6 GB），很快顶满 10 GB。
-          # kernel 缓存按 subtarget 隔离，只删本次 subtarget 的旧代，保留另一平台的缓存。
+          # 安全清理规则：
+          # 1) 当前 run 的 key 永远保留；
+          # 2) 本次运行开始后由并发 job 写入的缓存也保留，避免 #38 清理 #39 刚保存的缓存；
+          # 3) 包缓存只删本 subtarget 的旧代，另一平台缓存不动；
+          # 4) 共享 base 缓存只在当前 BASE_KEY 已存在时清理旧签名；
+          # 5) 旧版 ccache/toolchain/kernel 前缀缓存（迁移前遗留）一并清理，释放配额。
           gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/caches?per_page=100" \
-            --jq '.actions_caches[] | [.id, .key] | @tsv' > /tmp/zwrt-caches.tsv || exit 0
-          while IFS=$'\t' read -r id key; do
+            --jq '.actions_caches[] | [.id, .key, .created_at] | @tsv' > /tmp/zwrt-caches.tsv || exit 0
+          RUN_STARTED_TS=$(date -u -d "${RUN_STARTED_AT}" +%s)
+          if awk -F'\t' -v k="${BASE_KEY}" '$2 == k { found=1 } END { exit !found }' /tmp/zwrt-caches.tsv; then
+            HAS_BASE=1
+          else
+            HAS_BASE=0
+            echo "::warning::当前 base key 尚未写入，跳过旧工具链缓存清理: ${BASE_KEY}"
+          fi
+          if ! awk -F'\t' -v k="${PKG_KEY}" '$2 == k { found=1 } END { exit !found }' /tmp/zwrt-caches.tsv; then
+            echo "::warning::当前包缓存 key 不存在（可能保存失败），本次不清理任何旧缓存: ${PKG_KEY}"
+            exit 0
+          fi
+          while IFS=$'\t' read -r id key created; do
             [ -n "${id}" ] || continue
+            [ -n "${key}" ] || continue
+            [ -n "${created}" ] || continue
+            created_ts=$(date -u -d "${created}" +%s 2>/dev/null || echo 0)
+            if [ "${created_ts}" -ge "${RUN_STARTED_TS}" ]; then
+              continue
+            fi
             case "${key}" in
-              zwrt-ccache-*|zwrt-toolchain-nnp-*|zwrt-kernel-${SUBTARGET}-*)
-                echo "删除旧缓存: ${key} (${id})"
+              zwrt-pkg-${SUBTARGET}-*)
+                [ "${key}" = "${PKG_KEY}" ] && continue
+                echo "删除旧包缓存: ${key} (${id})"
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}" || true
+                ;;
+              zwrt-base-*)
+                [ "${key}" = "${BASE_KEY}" ] && continue
+                [ "${HAS_BASE}" = "1" ] || continue
+                echo "删除旧工具链缓存: ${key} (${id})"
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}" || true
+                ;;
+              zwrt-ccache-*|zwrt-kernel-*)
+                echo "删除旧版遗留缓存: ${key} (${id})"
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}" || true
+                ;;
+              zwrt-toolchain-nnp-*)
+                [ "${HAS_BASE}" = "1" ] || continue
+                echo "删除旧版遗留缓存: ${key} (${id})"
                 gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}" || true
                 ;;
             esac
           done < /tmp/zwrt-caches.tsv
-          echo "[cache] 旧代清理完成，等待 post-save 写入本次缓存"
+          echo "[cache] 旧缓存清理完成（保留并发与当前 run 缓存）"
