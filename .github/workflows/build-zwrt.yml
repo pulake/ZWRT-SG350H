@@ -166,25 +166,38 @@ jobs:
           git clone --depth=50 -b master https://github.com/fxfall/ZWRT.git zwrt
           # actions/checkout/clone 会把所有源码 mtime 重置为当前时间，OpenWrt 的 timestamp.pl
           # 和 .prepared 的 mtime 哈希因此认为所有 tools/toolchain/target 都比缓存里的 stamp 新，
-          # 缓存恢复后仍会全量重编。这里按最近 50 个提交还原每个源码文件的最后修改时间；
-          # 未出现在最近 50 个提交里的文件统一使用固定旧时间（1970-01-01 00:00:01），
-          # 不能再用「窗口内最老提交时间」兜底——上游提交频繁时窗口前移会让兜底时间不断变新，
-          # 导致所有旧文件的 mtime 和 .prepared 哈希每个 run 都变，包构建缓存无法命中。
+          # 缓存恢复后仍会全量重编。这里按最近 49 个非边界提交还原每个源码文件的最后修改时间；
+          # 注意：浅克隆的最老提交会被 git 当作 root commit，diff 会列出整个源码树，
+          # 必须跳过它，否则所有未改动文件都会跟着每次前移的浅克隆边界变成新 mtime，
+          # 导致缓存还是全部失效。未出现在最近历史里的文件固定使用 1970-01-01 00:00:01。
           python3 - <<'PY_RESTORE_MTIME'
           import os, subprocess
           repo = "zwrt"
           depth_log = subprocess.check_output(
-              ["git", "-C", repo, "log", "-50", "--format=@%ct", "--name-only"],
+              ["git", "-C", repo, "log", "-50", "--format=@@@%ct", "--name-only"],
               text=True, errors="ignore",
           )
           ts = None
-          latest = {}
+          files = []
+          commits = []
           for line in depth_log.splitlines():
-              if line.startswith("@") and line[1:].isdigit():
-                  ts = int(line[1:])
+              if line.startswith("@@@") and line[3:].isdigit():
+                  if ts is not None:
+                      commits.append((ts, files))
+                  ts = int(line[3:])
+                  files = []
               elif line.strip() and ts is not None:
+                  files.append(line.strip())
+          if ts is not None:
+              commits.append((ts, files))
+          # 跳过浅克隆边界提交（git log 顺序为从新到旧，最后一个是 boundary root）
+          if commits:
+              commits = commits[:-1]
+          latest = {}
+          for cts, cfiles in commits:
+              for rel in cfiles:
                   # git log 从新到旧输出；同一路径首次出现即最后一次修改时间
-                  latest.setdefault(line.strip(), ts)
+                  latest.setdefault(rel, cts)
           fallback = 1
           files = subprocess.check_output(
               ["git", "-C", repo, "ls-files", "-z"]).decode("utf-8", "ignore").split("\0")
@@ -199,7 +212,7 @@ jobs:
                   changed += 1
               except FileNotFoundError:
                   pass
-          print(f"[cache] 按最后提交时间还原 {changed} 个源码文件 mtime（窗口外固定为 {fallback}）")
+          print(f"[cache] 按最后提交时间还原 {changed} 个源码文件 mtime（有效历史 {len(commits)} 提交，窗口外固定为 {fallback}）")
           PY_RESTORE_MTIME
           # tools/toolchain 源码树签名：SG350H / G7615 共用同一份工具链缓存，避免两个并发 job 各存一份。
           TOOLCHAIN_SIG=$(git -C zwrt rev-parse HEAD:tools HEAD:toolchain | sha256sum | cut -c1-16)
