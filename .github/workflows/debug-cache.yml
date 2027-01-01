@@ -108,12 +108,17 @@ jobs:
           ls -la --full-time build_dir/hostpkg/lua-5.1.5/.prepared* build_dir/hostpkg/lua-5.1.5/.built 2>&1
           echo "--- timestamp.pl exact DEP_FINDPARAMS lua host prepared ---"
           scripts/timestamp.pl -x '*/.svn*' -x '.*' -x '*:*' -x '*\!*' -x '* *' -x '*\#*' -x '*/.*_check' -x '*/.*.swp' -x '*/.pkgdir*' -n "$PWD/build_dir/hostpkg/lua-5.1.5/.prepared729235c58667e57e78a142494054c93c_6664517399ebbbc92a37c5bb081b5c53" "$PWD/package/utils/lua"; echo "lua_prepared_check_exit=$?"
-          echo "=== fresh lua host compile debug ==="
-          timeout 40 make -d package/utils/lua/host/compile > /tmp/lua_d.log 2>&1 || true
-          echo "--- lua debug grep ---"
-          grep -n -E 'prepared729|Must remake target|No need to remake target|Need to rebuild|No need to rebuild|is newer than target|touch /.*prepared|timestamp\.pl' /tmp/lua_d.log | tail -120 || true
-          echo "--- lua prepared target context ---"
-          grep -n -B8 -A12 'Must remake target.*prepared729' /tmp/lua_d.log | head -80 || true
+          echo "--- create missing lua _check stamps ---"
+          LP=$(ls build_dir/hostpkg/lua-5.1.5/.prepared* | grep -v '_check$' | head -1)
+          echo "LP=$LP"
+          ls -la --full-time build_dir/hostpkg/lua-5.1.5/.built_check 2>&1 || true
+          [ -f "${LP}_check" ] || touch -r "$LP" "${LP}_check"
+          [ -f build_dir/hostpkg/lua-5.1.5/.built_check ] || touch -r build_dir/hostpkg/lua-5.1.5/.built build_dir/hostpkg/lua-5.1.5/.built_check
+          ls -la --full-time "${LP}_check" build_dir/hostpkg/lua-5.1.5/.built_check
+          echo "=== fresh lua host compile with precreated checks ==="
+          DEBUG=r timeout 60 make package/utils/lua/host/compile V=s > /tmp/lua_make2.log 2>&1 || true
+          grep -n -E 'rebuild|Applying|touch .*prepared|time: package/utils/lua|Entering directory.*lua' /tmp/lua_make2.log | head -60 || true
+          ls -la --full-time build_dir/hostpkg/lua-5.1.5/.prepared* build_dir/hostpkg/lua-5.1.5/.built 2>&1
           echo "--- lua stamps after ---"
           ls -la --full-time build_dir/hostpkg/lua-5.1.5/.prepared* build_dir/hostpkg/lua-5.1.5/.built 2>&1
           echo "=== check zlib stamp ==="
