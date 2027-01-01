@@ -73,6 +73,43 @@ jobs:
           restore-keys: |
             zwrt-pkg-zx279132-
 
+      - name: Restore shared toolchain & host cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            zwrt/build_dir/host
+            zwrt/build_dir/toolchain-*
+            zwrt/staging_dir/host
+            zwrt/staging_dir/toolchain-*
+          key: debug-base-never-hit
+          restore-keys: |
+            zwrt-base-
+
+      - name: Apply config and test make decision
+        run: |
+          set -x
+          tr -d '\r' < configs/my-wifi.config | grep -E '^[^#]|^# CONFIG_[A-Za-z0-9_-]+ is not set$' | grep -v '^[[:space:]]*$' > zwrt/.config
+          sed -i -e '/^CONFIG_TARGET_zte_zx279133=y$/d' -e '/^CONFIG_TARGET_zte_zx279132=y$/d' \
+                 -e '/^CONFIG_TARGET_zte_zx279133_DEVICE_/d' -e '/^CONFIG_TARGET_zte_zx279132_DEVICE_/d' \
+                 -e '/^CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_/d' -e '/^CONFIG_TARGET_DEVICE_zte_zx279132_DEVICE_/d' \
+                 -e '/^CONFIG_TARGET_MULTI_PROFILE=/d' -e '/^CONFIG_TARGET_PER_DEVICE_ROOTFS=/d' zwrt/.config
+          echo 'CONFIG_TARGET_zte_y' >/dev/null
+          grep -q '^CONFIG_TARGET_zte=y$' zwrt/.config || echo "CONFIG_TARGET_zte=y" >> zwrt/.config
+          echo "CONFIG_TARGET_zte_zx279132=y" >> zwrt/.config
+          echo "CONFIG_TARGET_MULTI_PROFILE=y" >> zwrt/.config
+          echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y" >> zwrt/.config
+          echo "CONFIG_TARGET_DEVICE_zte_zx279132_DEVICE_zte_g7615=y" >> zwrt/.config
+          echo 'CONFIG_VERSION_NUMBER="25.12-v4.0-20270102"' >> zwrt/.config
+          cd zwrt
+          make defconfig || true
+          grep -E 'AUTOREBUILD|AUTOREMOVE|DEVEL|CONFIG_CCACHE|ZLIB_OPTIMIZE' .config || true
+          echo "=== check zlib stamp ==="
+          ls -la --full-time build_dir/target-aarch64_cortex-a53_musl/zlib-1.3.2/.prepared* build_dir/target-aarch64_cortex-a53_musl/zlib-1.3.2/.configured* build_dir/target-aarch64_cortex-a53_musl/zlib-1.3.2/.built 2>&1
+          echo "=== run zlib compile V=s ==="
+          timeout 90 make package/libs/zlib/compile V=s 2>&1 | tail -80 || true
+          echo "=== run lua host compile V=s ==="
+          timeout 90 make package/utils/lua/host/compile V=s 2>&1 | tail -80 || true
+
       - name: Inspect restored stamps
         run: |
           set -x
