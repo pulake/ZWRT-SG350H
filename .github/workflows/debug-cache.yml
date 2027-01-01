@@ -1,0 +1,97 @@
+name: Debug cache
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout config repo
+        uses: actions/checkout@v4
+
+      - name: Clone fxfall/ZWRT (master)
+        run: |
+          git clone --filter=blob:none --depth=50 --no-checkout -b master https://github.com/fxfall/ZWRT.git zwrt
+          BASELINE_COMMIT="$(python3 -c 'import json; print(json.load(open("ci/source-mtime-baseline.json"))["baseline_commit"])')"
+          git -C zwrt fetch --filter=blob:none --depth=1 origin "${BASELINE_COMMIT}" || true
+          git -C zwrt checkout -q master
+          python3 - <<'PY_RESTORE_MTIME'
+          import json, os, subprocess
+          repo = "zwrt"
+          cfg = json.load(open("ci/source-mtime-baseline.json"))
+          explicit = cfg["explicit_mtimes"]
+          fallback = cfg["fallback_mtime"]
+          baseline_commit = cfg["baseline_commit"]
+          HASH_BASE_MTIME = 946684800
+          HASH_MTIME_SPAN = 788918400
+          def ls_tree_blobs(commit):
+              try:
+                  out = subprocess.check_output(["git", "-C", repo, "ls-tree", "-r", "-z", commit], stderr=subprocess.DEVNULL)
+              except subprocess.CalledProcessError:
+                  return None
+              blobs = {}
+              for ent in out.split(b"\0"):
+                  if not ent: continue
+                  meta, path = ent.split(b"\t", 1)
+                  parts = meta.decode().split()
+                  if len(parts) < 3 or parts[1] != "blob": continue
+                  blobs[path.decode("utf-8", "surrogateescape")] = parts[2]
+              return blobs
+          baseline = ls_tree_blobs(baseline_commit)
+          out = subprocess.check_output(["git", "-C", repo, "ls-files", "-s", "-z"])
+          reused = changed = 0
+          for ent in out.split(b"\0"):
+              if not ent: continue
+              meta, path = ent.split(b"\t", 1)
+              parts = meta.decode().split()
+              if len(parts) < 3 or parts[2] != "0": continue
+              blob = parts[1]
+              rel = path.decode("utf-8", "surrogateescape")
+              if baseline is not None and baseline.get(rel) == blob:
+                  mt = explicit.get(rel, fallback); reused += 1
+              else:
+                  mt = HASH_BASE_MTIME + (int(blob[:8], 16) % HASH_MTIME_SPAN); changed += 1
+              try: os.utime(os.path.join(repo, rel), (mt, mt), follow_symlinks=False)
+              except FileNotFoundError: pass
+          print(f"[cache] reused={reused} changed={changed}")
+          PY_RESTORE_MTIME
+
+      - name: Restore package build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            zwrt/build_dir/target-*
+            zwrt/build_dir/hostpkg
+            zwrt/staging_dir/target-*
+            zwrt/staging_dir/hostpkg
+          key: debug-cache-never-hit
+          restore-keys: |
+            zwrt-pkg-zx279132-
+
+      - name: Inspect restored stamps
+        run: |
+          set -x
+          echo "=== target build dirs ==="
+          ls zwrt/build_dir/target-*/ | head -40
+          echo "=== hostpkg build dirs ==="
+          ls zwrt/build_dir/hostpkg/ | head -30
+          echo "=== hidden stamp counts ==="
+          find zwrt/build_dir/target-* -maxdepth 2 -type f -name '.prepared*' | wc -l
+          find zwrt/build_dir/target-* -maxdepth 2 -type f -name '.configured*' | wc -l
+          find zwrt/build_dir/target-* -maxdepth 2 -type f -name '.built' | wc -l
+          find zwrt/build_dir/hostpkg -maxdepth 2 -type f -name '.prepared*' | wc -l
+          find zwrt/build_dir/hostpkg -maxdepth 2 -type f -name '.built' | wc -l
+          echo "=== zlib target dir ==="
+          ls -la --full-time zwrt/build_dir/target-*/zlib* | head -60
+          echo "=== lua hostpkg dir ==="
+          ls -la --full-time zwrt/build_dir/hostpkg/lua* | head -60
+          echo "=== stat source zlib ==="
+          stat -c '%y %n' zwrt/package/libs/zlib/Makefile zwrt/package/libs/zlib/patches/* 2>/dev/null | head
+          echo "=== target staging stamp count ==="
+          ls zwrt/staging_dir/target-*/stamp 2>/dev/null | head
+          find zwrt/staging_dir/target-* -maxdepth 2 -name '.*_installed' 2>/dev/null | wc -l
