@@ -1,4 +1,4 @@
-name: Inspect r48 cache packages (temporary)
+name: Compare r47 r48 cache stamps (temporary)
 on:
   workflow_dispatch:
 permissions:
@@ -6,6 +6,12 @@ permissions:
 jobs:
   inspect:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        key:
+          - zwrt-pkg-zx279132-53229344684-1
+          - zwrt-pkg-zx279132-53239125573-1
     steps:
       - uses: actions/checkout@v4
       - name: Restore cache
@@ -16,23 +22,18 @@ jobs:
             zwrt/build_dir/hostpkg
             zwrt/staging_dir/target-*
             zwrt/staging_dir/hostpkg
-          key: zwrt-pkg-zx279132-53239125573-1
-      - name: Inspect packages
+          key: ${{ matrix.key }}
+      - name: Inspect
         working-directory: zwrt
         run: |
-          for d in build_dir/target-*/musl-fts-* build_dir/target-*/default-settings-* build_dir/hostpkg/go-* build_dir/hostpkg/golang-* build_dir/target-*/python3-* build_dir/target-*/ghboost-* build_dir/target-*/dbus-*; do
-            [ -d "$d" ] || continue
-            [ -e "$d/.built" ] || continue
-            echo "=== $d ==="
-            stat -c '%y %n' "$d/.built" "$d"/.configured_* 2>/dev/null || true
-            echo "-- newer with PATCHED filter (excluding apk/ipkg/pkgdir/dep/check) --"
-            find "$d" -type f -newer "$d/.built" \
-              -not -path '*/.pkgdir*' -not -path '*/ipkg*' -not -path '*/.dep_*' \
-              -not -path '*/apk-*' -not -path '*/.svn*' -not -path '*/CVS*' \
-              -not -path '*/.*_check' -printf '%TY-%Tm-%Td %TH:%TM:%TS %p\n' 2>/dev/null | sort | tail -20
-            echo "-- newer WITHOUT apk exclusion --"
-            find "$d" -type f -newer "$d/.built" \
-              -not -path '*/.pkgdir*' -not -path '*/ipkg*' -not -path '*/.dep_*' \
-              -not -path '*/.svn*' -not -path '*/CVS*' \
-              -not -path '*/.*_check' -printf '%TY-%Tm-%Td %TH:%TM:%TS %p\n' 2>/dev/null | sort | tail -10
+          echo "=== ${{ matrix.key }} ==="
+          for name in musl-fts-1.2.7 default-settings dbus-1.16.2 zlib-1.3.2; do
+            for d in build_dir/target-*/*$name*; do
+              [ -d "$d" ] || continue
+              echo "--- $d ---"
+              ls -l --time-style='+%F %T' "$d"/.prepared* "$d"/.configured* "$d/.built" 2>/dev/null | awk '{print $6,$7,$8}' | sort -k3
+            done
           done
+          echo "built count total / newer than 2027-01-02 03:08 UTC:"
+          find build_dir/target-* build_dir/hostpkg -name .built -type f | wc -l
+          find build_dir/target-* build_dir/hostpkg -name .built -type f -newermt '2027-01-02 03:08:00 UTC' | wc -l
