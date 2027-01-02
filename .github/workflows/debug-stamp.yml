@@ -1,4 +1,4 @@
-name: Inspect r47 prepared exact (temporary)
+name: List r48 rebuilt packages (temporary)
 on:
   workflow_dispatch:
 permissions:
@@ -16,14 +16,8 @@ jobs:
             zwrt/build_dir/hostpkg
             zwrt/staging_dir/target-*
             zwrt/staging_dir/hostpkg
-          key: zwrt-pkg-zx279132-53229344684-1
-      - name: Inspect
+          key: zwrt-pkg-zx279132-53239125573-1
+      - name: List rebuilt
         working-directory: zwrt
         run: |
-          for name in musl-fts-1.2.7 dbus-1.16.2 pcre2-* util-linux-* openssl-* zlib-1.3.2; do
-            for d in build_dir/target-*/*/${name} build_dir/target-*/$name build_dir/target-*/*$name*; do
-              [ -d "$d" ] || continue
-              echo "=== $d ==="
-              ls -la --time-style=full-iso "$d" | grep -E 'prepared|configured|\.built|\.dep_files' || true
-            done
-          done
+          find build_dir/target-* build_dir/hostpkg -name .built -type f -newermt '2027-01-02 03:08:00 UTC' -printf '%TY-%Tm-%Td %TH:%TM:%TS %p\n' | sort -k2 | sed 's#build_dir/[^/]*/##' | head -120
