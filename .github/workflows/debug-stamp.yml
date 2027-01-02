@@ -18,10 +18,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: |
-            zwrt/build_dir
-            zwrt/staging_dir
-            zwrt/bin
-            zwrt/tmp
+            zwrt/build_dir/target-*
+            zwrt/build_dir/hostpkg
+            zwrt/staging_dir/target-*
+            zwrt/staging_dir/hostpkg
           key: ${{ matrix.key }}
       - name: Inspect newer files
         working-directory: zwrt
