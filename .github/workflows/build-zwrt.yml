@@ -1,1034 +1,711 @@
 name: Build ZWRT Firmware
-
-on:
+true:
   workflow_dispatch:
     inputs:
       devices:
-        description: "机型：可填一个或多个同 subtarget 的机型（逗号分隔，如 star_sg350h,zte_f7005mv3）；填 all 表示当前配置对应 subtarget 的全部机型；留空则从 config_file 的机型行自动读取。master 分支包含 zx279133（SG350H 等 55 个 profile）与 zx279132（G7615/G7615A/G100 等 11 个 profile）两个独立 subtarget，单次构建不能混选，跨平台请分两次运行"
+        description: 机型：可填一个或多个同 subtarget 的机型（逗号分隔，如 star_sg350h,zte_f7005mv3）；填
+          all 表示当前配置对应 subtarget 的全部机型；留空则从 config_file 的机型行自动读取。master 分支包含 zx279133（SG350H
+          等 55 个 profile）与 zx279132（G7615/G7615A/G100 等 11 个 profile）两个独立 subtarget，单次构建不能混选，跨平台请分两次运行
         required: false
         type: string
-        default: ""
+        default: ''
       config_file:
-        description: "编译配置文件"
+        description: 编译配置文件
         required: true
         type: choice
-        default: "configs/my.config"
+        default: configs/my.config
         options:
-          - "configs/my.config"
-          - "configs/my-wifi.config"
+        - configs/my.config
+        - configs/my-wifi.config
       enable_ccache:
-        description: "启用本地 ccache 加速（不再跨 run 缓存 .ccache 与 dl，配额让给目标包构建目录）"
+        description: 启用本地 ccache 加速（不再跨 run 缓存 .ccache 与 dl，配额让给目标包构建目录）
         type: boolean
         default: true
       all_kmods:
-        description: "同时编译全部 kmod 模块并打包（适合自建 kmod 源）"
+        description: 同时编译全部 kmod 模块并打包（适合自建 kmod 源）
         type: boolean
         default: false
-  # 如需每周自动同步 fxfall/ZWRT 最新代码并发布，取消下面两行注释：
-  # schedule:
-  #   - cron: "0 20 * * 0"
-
 permissions:
   contents: write
   actions: write
-
 jobs:
-  # 单 job：同一个 .config 里同时勾选多个机型，一次 make 全部编出
-  # （参考 VIKINGYFY/OpenWRT-CI 的做法，不拆 matrix 多 job），再按机型分别发布 Release
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
-      # 按编译器内容哈希校验（避免 CI 每次重建 toolchain 时间戳变化导致 ccache 失效）
       CCACHE_COMPILERCHECK: content
       CCACHE_SLOPPINESS: file_macro,locale,time_macros
-      # 不再跨 run 保存 .ccache，缓存配额改给 build_dir/target-* 包构建目录；
-      # 本 run 内如需失败重试加速，仍可用本地 ccache，限制 1G 避免写满磁盘。
       CCACHE_MAXSIZE: 1G
-
     steps:
-      - name: Checkout config repo
-        uses: actions/checkout@v4
+    - name: Checkout config repo
+      uses: actions/checkout@v4
+    - name: Parse device list
+      id: parse
+      env:
+        RAW: ${{ inputs.devices }}
+        CONFIG_FILE: ${{ inputs.config_file || 'configs/my.config' }}
+      run: "set -e\necho \"=== 收到的输入：devices='${RAW}'，config_file='${CONFIG_FILE}'\
+        \ ===\"\n\nDEV_ZX279133=\"cmcc_fxm6000 cmcc_fxm6000-nowifi cmdc_dcmg150 cmdc_dcmg150-nowifi\
+        \ cmdc_hx5-9salite skyworth_sk-d840l skyworth_sk-d840n skyworth_sk-d841n skyworth_sk-d847n\
+        \ skyworth_sk-d847n-nowifi skyworth_sk-d849l skyworth_sk-d849l-nowifi skyworth_sk-d849n-cm\
+        \ skyworth_sk-d849n-cu skyworth_sk-d849n-cu-nowifi star_sg350h star_sg651h\
+        \ star_sg659hz star_sg659hz-nowifi zte_f7005mv3 zte_f7005tv3 zte_f7015mv3\
+        \ zte_f7015tv3 zte_f7015uv3b zte_f7615mv3 zte_f7615mv3-nowifi zte_f7615mv30\
+        \ zte_f7615mv30-nowifi zte_f7615tv3 zte_f7615tv3-nowifi zte_f7615uv3b zte_f7615uv3b-nowifi\
+        \ zte_g100l-cu zte_g100l-cu-nowifi zte_g100p-17n3-256m zte_g100p-17n3-256m-nowifi\
+        \ zte_g100s-17n3 zte_g100s-17n3-nowifi zte_g1615-cmcc zte_g1615-cmcc-nowifi\
+        \ zte_g7606v6 zte_g7606v6-nowifi zte_g7611v2 zte_g7611v2-nowifi zte_g7615av5\
+        \ zte_g7615av5-nowifi zte_g7615v2 zte_g7615v2-nowifi zte_g7715v5 zte_g7715v5-nowifi\
+        \ zte_g7716v6 zte_zxslc-sr1010 zte_zxslc-sr1010-max zte_zxslc-sr7420 zte_zxslc-sr7420-nowifi\
+        \ zte_g7615tv2\"\nDEV_ZX279132=\"cmdc_hx5-fm1pro cmdc_hx5-fm1pro-nowifi zte_g100\
+        \ zte_g100-nowifi zte_g301 zte_g7615 zte_g7615-nowifi zte_g7615a zte_g7615a-nowifi\
+        \ zte_hx5_fm1pro zte_hx5_fm1pro-nowifi\"\nALLOWED=\" ${DEV_ZX279133} ${DEV_ZX279132}\
+        \ \"\n\n# 读取配置文件声明的 subtarget（master 分支包含 zx279133 / zx279132）\nCONFIG_SUBTARGET=\"\
+        \"\nif grep -q '^CONFIG_TARGET_zte_zx279133=y' \"${CONFIG_FILE}\" 2>/dev/null;\
+        \ then\n  CONFIG_SUBTARGET=\"zx279133\"\nfi\nif grep -q '^CONFIG_TARGET_zte_zx279132=y'\
+        \ \"${CONFIG_FILE}\" 2>/dev/null; then\n  [ -z \"${CONFIG_SUBTARGET}\" ] ||\
+        \ { echo \"::error::配置文件同时勾选了 zx279133 和 zx279132 subtarget，只能保留一个\"; exit\
+        \ 1; }\n  CONFIG_SUBTARGET=\"zx279132\"\nfi\necho \"=== 配置文件声明的 subtarget：${CONFIG_SUBTARGET:-未声明}\
+        \ ===\"\n\n# devices 留空时，从所选 config 文件的机型行自动读取（实现\"配置文件决定默认机型\"）：\n#   CONFIG_TARGET_zte_zx27913X_DEVICE_xxx=y\
+        \  或  CONFIG_TARGET_DEVICE_zte_zx27913X_DEVICE_xxx=y\n# config 文件读不到（路径错/未上传/被覆盖）时，兜底\
+        \ star_sg350h 而不是整个失败。\nif [ -z \"${RAW}\" ]; then\n  RAW=\"$(grep -oE '^CONFIG_TARGET(_DEVICE)?_zte_zx27913[23]_DEVICE_[A-Za-z0-9_-]+=y'\
+        \ \"${CONFIG_FILE}\" 2>/dev/null \\\n         | sed -E 's/^CONFIG_TARGET(_DEVICE)?_zte_zx27913[23]_DEVICE_//;\
+        \ s/=y$//' | tr '\\n' ' ' \\\n         | xargs || true)\"\n  echo \"=== devices\
+        \ 留空，从 ${CONFIG_FILE} 读取到机型：${RAW:-（无，兜底 star_sg350h）} ===\"\n  if [ -z \"\
+        ${RAW}\" ]; then\n    RAW=\"star_sg350h\"\n    CONFIG_SUBTARGET=\"zx279133\"\
+        \n  fi\nfi\n\n# 统一把逗号、换行等分隔符合并成空格（兼容 shell 注入差异）\nRAW=\"$(echo \"${RAW}\"\
+        \ | tr ',;\\n\\r\\t' ' ' | xargs)\"\n\nif [ \"${RAW,,}\" = \"all\" ]; then\n\
+        \  SUBTARGET=\"${CONFIG_SUBTARGET:-zx279133}\"\n  case \"${SUBTARGET}\" in\n\
+        \    zx279132) RAW=\"${DEV_ZX279132}\" ;;\n    zx279133) RAW=\"${DEV_ZX279133}\"\
+        \ ;;\n  esac\n  echo \"=== devices=all，展开 ${SUBTARGET} subtarget 全部机型 ===\"\
+        \nfi\n\nDEVICES=\"\"\nDEV_SUBTARGETS=\"\"\nfor d in ${RAW}; do\n  case \"\
+        ${ALLOWED}\" in\n    *\" ${d} \"*) ;;\n    *) echo \"::error::未知机型 ${d}，请检查机型名称拼写\"\
+        ; exit 1 ;;\n  esac\n  if [ -z \"${DEVICES}\" ] || ! printf '%s\\n' ${DEVICES}\
+        \ | grep -qx \"${d}\"; then\n    DEVICES=\"${DEVICES:+${DEVICES} }${d}\"\n\
+        \  fi\n  if printf '%s\\n' ${DEV_ZX279132} | grep -qx \"${d}\"; then\n   \
+        \ st=\"zx279132\"\n  else\n    st=\"zx279133\"\n  fi\n  case \" ${DEV_SUBTARGETS}\
+        \ \" in\n    *\" ${st} \"*) ;;\n    *) DEV_SUBTARGETS=\"${DEV_SUBTARGETS:+${DEV_SUBTARGETS}\
+        \ }${st}\" ;;\n  esac\ndone\n[ -n \"${DEVICES}\" ] || { echo \"::error::未解析到任何机型\"\
+        ; exit 1; }\nif [ \"$(echo ${DEV_SUBTARGETS} | wc -w)\" -gt 1 ]; then\n  echo\
+        \ \"::error::所选机型横跨 ${DEV_SUBTARGETS} 两个 subtarget，master 分支单次构建只能选择一个 subtarget；请分两次运行（例如\
+        \ devices=star_sg350h 与 devices=zte_g7615）\"\n  exit 1\nfi\nSUBTARGET=\"${DEV_SUBTARGETS:-${CONFIG_SUBTARGET:-zx279133}}\"\
+        \nif [ -n \"${CONFIG_SUBTARGET}\" ] && [ \"${SUBTARGET}\" != \"${CONFIG_SUBTARGET}\"\
+        \ ]; then\n  echo \"::warning::显式 devices 属于 ${SUBTARGET}，覆盖配置文件中的 ${CONFIG_SUBTARGET}\
+        \ subtarget\"\nfi\necho \"subtarget=${SUBTARGET}\" >> \"$GITHUB_OUTPUT\"\n\
+        echo \"devices=${DEVICES}\" >> \"$GITHUB_OUTPUT\"\necho \"=== 本次编译 subtarget：${SUBTARGET}，机型（共\
+        \ $(echo ${DEVICES} | wc -w) 个）：${DEVICES} ===\"\n"
+    - name: Free disk space
+      run: 'sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
 
-      - name: Parse device list
-        id: parse
-        env:
-          RAW: ${{ inputs.devices }}
-          CONFIG_FILE: ${{ inputs.config_file || 'configs/my.config' }}
-        run: |
-          set -e
-          echo "=== 收到的输入：devices='${RAW}'，config_file='${CONFIG_FILE}' ==="
+        df -h
 
-          DEV_ZX279133="cmcc_fxm6000 cmcc_fxm6000-nowifi cmdc_dcmg150 cmdc_dcmg150-nowifi cmdc_hx5-9salite skyworth_sk-d840l skyworth_sk-d840n skyworth_sk-d841n skyworth_sk-d847n skyworth_sk-d847n-nowifi skyworth_sk-d849l skyworth_sk-d849l-nowifi skyworth_sk-d849n-cm skyworth_sk-d849n-cu skyworth_sk-d849n-cu-nowifi star_sg350h star_sg651h star_sg659hz star_sg659hz-nowifi zte_f7005mv3 zte_f7005tv3 zte_f7015mv3 zte_f7015tv3 zte_f7015uv3b zte_f7615mv3 zte_f7615mv3-nowifi zte_f7615mv30 zte_f7615mv30-nowifi zte_f7615tv3 zte_f7615tv3-nowifi zte_f7615uv3b zte_f7615uv3b-nowifi zte_g100l-cu zte_g100l-cu-nowifi zte_g100p-17n3-256m zte_g100p-17n3-256m-nowifi zte_g100s-17n3 zte_g100s-17n3-nowifi zte_g1615-cmcc zte_g1615-cmcc-nowifi zte_g7606v6 zte_g7606v6-nowifi zte_g7611v2 zte_g7611v2-nowifi zte_g7615av5 zte_g7615av5-nowifi zte_g7615v2 zte_g7615v2-nowifi zte_g7715v5 zte_g7715v5-nowifi zte_g7716v6 zte_zxslc-sr1010 zte_zxslc-sr1010-max zte_zxslc-sr7420 zte_zxslc-sr7420-nowifi zte_g7615tv2"
-          DEV_ZX279132="cmdc_hx5-fm1pro cmdc_hx5-fm1pro-nowifi zte_g100 zte_g100-nowifi zte_g301 zte_g7615 zte_g7615-nowifi zte_g7615a zte_g7615a-nowifi zte_hx5_fm1pro zte_hx5_fm1pro-nowifi"
-          ALLOWED=" ${DEV_ZX279133} ${DEV_ZX279132} "
+        '
+    - name: Install build dependencies
+      run: "sudo apt-get update -y\nsudo apt-get install -y \\\n  ack antlr3 asciidoc\
+        \ autoconf automake autopoint binutils bison build-essential \\\n  bzip2 ccache\
+        \ clang cmake cpio curl device-tree-compiler ecj fastjar file flex gawk gettext\
+        \ \\\n  gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool\
+        \ \\\n  lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev\
+        \ \\\n  libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev\
+        \ \\\n  libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp\
+        \ nano \\\n  ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip\
+        \ python3-ply \\\n  python3-docutils python3-pyelftools qemu-utils re2c rsync\
+        \ scons squashfs-tools \\\n  subversion swig texinfo time uglifyjs upx-ucl\
+        \ unzip vim wget xmlto xsltproc xxd \\\n  zlib1g-dev zstd\n"
+    - name: Clone fxfall/ZWRT (master)
+      id: zwrt
+      env:
+        RUN_NUM: ${{ github.run_number }}
+      run: "# 用 partial clone（只拉 commit/tree，检出时再按需取 blob）拉当前 master。\n# 旧实现用 `git\
+        \ clone --depth=50` + 最近 49 个提交时间还原 mtime，但上游提交很多时\n# 50 提交窗口每次前移，原本落在窗口外的文件会从“提交时间”掉回\
+        \ 1970，或整窗口全部换新，\n# 导致 OpenWrt 的 find_md5（path + mtime）全变、所有包缓存失效重新全量编译。\n\
+        # 现在改为：\n#   1) 对比固定基线提交 88db977 的树对象（只需 tree，不下载 blob）；\n#   2) 与基线内容完全一致的文件，沿用当时缓存对应的\
+        \ mtime（179 个文件用提交时间，其余用 1）；\n#   3) 基线之后内容发生变化的新文件/改动文件，用 Git blob SHA 映射到\
+        \ 2000~2024 的固定 mtime，\n#      内容不变则跨 run 永远相同，内容一变 mtime 必变，从而只重编真正改动的包。\n\
+        # 基线映射在 ci/source-mtime-baseline.json；等缓存已经是新算法产物后可去掉基线对齐逻辑。\ngit clone --filter=blob:none\
+        \ --depth=50 --no-checkout -b master https://github.com/fxfall/ZWRT.git zwrt\n\
+        BASELINE_COMMIT=\"$(python3 -c 'import json; print(json.load(open(\"ci/source-mtime-baseline.json\"\
+        ))[\"baseline_commit\"])')\"\ngit -C zwrt fetch --filter=blob:none --depth=1\
+        \ origin \"${BASELINE_COMMIT}\" || true\ngit -C zwrt checkout -q master\n\
+        python3 - <<'PY_RESTORE_MTIME'\nimport json, os, subprocess\nrepo = \"zwrt\"\
+        \ncfg = json.load(open(\"ci/source-mtime-baseline.json\"))\nexplicit = cfg[\"\
+        explicit_mtimes\"]\nfallback = cfg[\"fallback_mtime\"]\nbaseline_commit =\
+        \ cfg[\"baseline_commit\"]\n# 内容哈希映射区间：2000-01-01 ~ 2024-12-31（全部早于缓存 stamp\
+        \ 时间，避免误判为新文件）\nHASH_BASE_MTIME = 946684800\nHASH_MTIME_SPAN = 788918400\n\
+        \ndef ls_tree_blobs(commit):\n    try:\n        out = subprocess.check_output(\n\
+        \            [\"git\", \"-C\", repo, \"ls-tree\", \"-r\", \"-z\", commit],\n\
+        \            stderr=subprocess.DEVNULL)\n    except subprocess.CalledProcessError:\n\
+        \        return None\n    blobs = {}\n    for ent in out.split(b\"\\0\"):\n\
+        \        if not ent:\n            continue\n        meta, path = ent.split(b\"\
+        \\t\", 1)\n        parts = meta.decode().split()\n        if len(parts) <\
+        \ 3 or parts[1] != \"blob\":\n            continue\n        blobs[path.decode(\"\
+        utf-8\", \"surrogateescape\")] = parts[2]\n    return blobs\n\nbaseline =\
+        \ ls_tree_blobs(baseline_commit)\nout = subprocess.check_output([\"git\",\
+        \ \"-C\", repo, \"ls-files\", \"-s\", \"-z\"])\nreused = changed = missing\
+        \ = 0\nfor ent in out.split(b\"\\0\"):\n    if not ent:\n        continue\n\
+        \    meta, path = ent.split(b\"\\t\", 1)\n    parts = meta.decode().split()\n\
+        \    if len(parts) < 3 or parts[2] != \"0\":\n        continue\n    blob =\
+        \ parts[1]\n    rel = path.decode(\"utf-8\", \"surrogateescape\")\n    if\
+        \ baseline is not None and baseline.get(rel) == blob:\n        mt = explicit.get(rel,\
+        \ fallback)\n        reused += 1\n    else:\n        mt = HASH_BASE_MTIME\
+        \ + (int(blob[:8], 16) % HASH_MTIME_SPAN)\n        changed += 1\n    try:\n\
+        \        os.utime(os.path.join(repo, rel), (mt, mt), follow_symlinks=False)\n\
+        \    except FileNotFoundError:\n        missing += 1\nprint(f\"[cache] 源码\
+        \ mtime：基线 {baseline_commit[:7]} 未变复用 {reused} 个，内容变化/新增 {changed} 个使用内容哈希\"\
+        \n      f\"（基线树={'可用' if baseline is not None else '不可用'}，缺失文件 {missing}）\"\
+        )\nPY_RESTORE_MTIME\n# tools/toolchain 源码树签名：SG350H / G7615 共用同一份工具链缓存，避免两个并发\
+        \ job 各存一份。\nTOOLCHAIN_SIG=$(git -C zwrt rev-parse HEAD:tools HEAD:toolchain\
+        \ | sha256sum | cut -c1-16)\necho \"toolchain_sig=${TOOLCHAIN_SIG}\" >> \"\
+        $GITHUB_OUTPUT\"\nSHA=$(git -C zwrt rev-parse --short HEAD)\nDATE=$(TZ='Asia/Shanghai'\
+        \ date +'%Y%m%d')\nDISPLAY=$(TZ='Asia/Shanghai' date +'%Y-%m-%d')\nREV=\"\
+        r${RUN_NUM}-${SHA}\"\n# getver.sh 的 try_version() 只读源码根的 version 文件，格式符合 fwupdate\
+        \ 的 parse_revision 正则\nprintf '%s\\n' \"${REV}\" > zwrt/version\necho \"[fwupdate]\
+        \ 固件 revision = ${REV}（写入 zwrt/version）\"\necho \"sha=${SHA}\" >> \"$GITHUB_OUTPUT\"\
+        \necho \"date=${DATE}\" >> \"$GITHUB_OUTPUT\"\necho \"display=${DISPLAY}\"\
+        \ >> \"$GITHUB_OUTPUT\"\necho \"rev=${REV}\" >> \"$GITHUB_OUTPUT\"\n"
+    - name: Restore legacy toolchain cache (one-time migration)
+      continue-on-error: true
+      uses: actions/cache/restore@v4
+      with:
+        path: 'zwrt/staging_dir
 
-          # 读取配置文件声明的 subtarget（master 分支包含 zx279133 / zx279132）
-          CONFIG_SUBTARGET=""
-          if grep -q '^CONFIG_TARGET_zte_zx279133=y' "${CONFIG_FILE}" 2>/dev/null; then
-            CONFIG_SUBTARGET="zx279133"
-          fi
-          if grep -q '^CONFIG_TARGET_zte_zx279132=y' "${CONFIG_FILE}" 2>/dev/null; then
-            [ -z "${CONFIG_SUBTARGET}" ] || { echo "::error::配置文件同时勾选了 zx279133 和 zx279132 subtarget，只能保留一个"; exit 1; }
-            CONFIG_SUBTARGET="zx279132"
-          fi
-          echo "=== 配置文件声明的 subtarget：${CONFIG_SUBTARGET:-未声明} ==="
+          zwrt/build_dir/host
 
-          # devices 留空时，从所选 config 文件的机型行自动读取（实现"配置文件决定默认机型"）：
-          #   CONFIG_TARGET_zte_zx27913X_DEVICE_xxx=y  或  CONFIG_TARGET_DEVICE_zte_zx27913X_DEVICE_xxx=y
-          # config 文件读不到（路径错/未上传/被覆盖）时，兜底 star_sg350h 而不是整个失败。
-          if [ -z "${RAW}" ]; then
-            RAW="$(grep -oE '^CONFIG_TARGET(_DEVICE)?_zte_zx27913[23]_DEVICE_[A-Za-z0-9_-]+=y' "${CONFIG_FILE}" 2>/dev/null \
-                   | sed -E 's/^CONFIG_TARGET(_DEVICE)?_zte_zx27913[23]_DEVICE_//; s/=y$//' | tr '\n' ' ' \
-                   | xargs || true)"
-            echo "=== devices 留空，从 ${CONFIG_FILE} 读取到机型：${RAW:-（无，兜底 star_sg350h）} ==="
-            if [ -z "${RAW}" ]; then
-              RAW="star_sg350h"
-              CONFIG_SUBTARGET="zx279133"
-            fi
-          fi
+          zwrt/build_dir/toolchain-*
 
-          # 统一把逗号、换行等分隔符合并成空格（兼容 shell 注入差异）
-          RAW="$(echo "${RAW}" | tr ',;\n\r\t' ' ' | xargs)"
+          '
+        key: zwrt-legacy-toolchain-unused
+        restore-keys: 'zwrt-toolchain-nnp-
 
-          if [ "${RAW,,}" = "all" ]; then
-            SUBTARGET="${CONFIG_SUBTARGET:-zx279133}"
-            case "${SUBTARGET}" in
-              zx279132) RAW="${DEV_ZX279132}" ;;
-              zx279133) RAW="${DEV_ZX279133}" ;;
-            esac
-            echo "=== devices=all，展开 ${SUBTARGET} subtarget 全部机型 ==="
-          fi
+          '
+    - name: Drop legacy target staging
+      run: 'rm -rf zwrt/staging_dir/target-* zwrt/staging_dir/root-* 2>/dev/null ||
+        true
 
-          DEVICES=""
-          DEV_SUBTARGETS=""
-          for d in ${RAW}; do
-            case "${ALLOWED}" in
-              *" ${d} "*) ;;
-              *) echo "::error::未知机型 ${d}，请检查机型名称拼写"; exit 1 ;;
-            esac
-            if [ -z "${DEVICES}" ] || ! printf '%s\n' ${DEVICES} | grep -qx "${d}"; then
-              DEVICES="${DEVICES:+${DEVICES} }${d}"
-            fi
-            if printf '%s\n' ${DEV_ZX279132} | grep -qx "${d}"; then
-              st="zx279132"
-            else
-              st="zx279133"
-            fi
-            case " ${DEV_SUBTARGETS} " in
-              *" ${st} "*) ;;
-              *) DEV_SUBTARGETS="${DEV_SUBTARGETS:+${DEV_SUBTARGETS} }${st}" ;;
-            esac
-          done
-          [ -n "${DEVICES}" ] || { echo "::error::未解析到任何机型"; exit 1; }
-          if [ "$(echo ${DEV_SUBTARGETS} | wc -w)" -gt 1 ]; then
-            echo "::error::所选机型横跨 ${DEV_SUBTARGETS} 两个 subtarget，master 分支单次构建只能选择一个 subtarget；请分两次运行（例如 devices=star_sg350h 与 devices=zte_g7615）"
-            exit 1
-          fi
-          SUBTARGET="${DEV_SUBTARGETS:-${CONFIG_SUBTARGET:-zx279133}}"
-          if [ -n "${CONFIG_SUBTARGET}" ] && [ "${SUBTARGET}" != "${CONFIG_SUBTARGET}" ]; then
-            echo "::warning::显式 devices 属于 ${SUBTARGET}，覆盖配置文件中的 ${CONFIG_SUBTARGET} subtarget"
-          fi
-          echo "subtarget=${SUBTARGET}" >> "$GITHUB_OUTPUT"
-          echo "devices=${DEVICES}" >> "$GITHUB_OUTPUT"
-          echo "=== 本次编译 subtarget：${SUBTARGET}，机型（共 $(echo ${DEVICES} | wc -w) 个）：${DEVICES} ==="
+        '
+    - name: Restore legacy kernel cache (one-time migration)
+      continue-on-error: true
+      uses: actions/cache/restore@v4
+      with:
+        path: 'zwrt/build_dir/target-*/linux-zte_*
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
-          df -h
+          '
+        key: zwrt-legacy-kernel-unused
+        restore-keys: 'zwrt-kernel-${{ steps.parse.outputs.subtarget }}-
 
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update -y
-          sudo apt-get install -y \
-            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar file flex gawk gettext \
-            gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool \
-            lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
-            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev \
-            libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano \
-            ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply \
-            python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools \
-            subversion swig texinfo time uglifyjs upx-ucl unzip vim wget xmlto xsltproc xxd \
-            zlib1g-dev zstd
+          '
+    - name: Restore shared toolchain & host cache
+      id: base_cache
+      uses: actions/cache/restore@v4
+      with:
+        path: 'zwrt/build_dir/host
 
-      - name: Clone fxfall/ZWRT (master)
-        id: zwrt
-        env:
-          # fwupdate 靠固件里的 DISTRIB_REVISION 与 Release 资产名尾部的版本号比对来检测更新。
-          # DISTRIB_REVISION 来自 getver.sh，而浅克隆下 getver 算出的 commit 数恒为 0（r0-<sha>），
-          # 数字永远不涨。这里写一个 version 文件（getver.sh 的 try_version 优先读它），
-          # 用 run_number 作递增数字，让每次编译的 revision 都是 r<run号>-<sha>，fwupdate 才能正确报新版本。
-          RUN_NUM: ${{ github.run_number }}
-        run: |
-          # 用 partial clone（只拉 commit/tree，检出时再按需取 blob）拉当前 master。
-          # 旧实现用 `git clone --depth=50` + 最近 49 个提交时间还原 mtime，但上游提交很多时
-          # 50 提交窗口每次前移，原本落在窗口外的文件会从“提交时间”掉回 1970，或整窗口全部换新，
-          # 导致 OpenWrt 的 find_md5（path + mtime）全变、所有包缓存失效重新全量编译。
-          # 现在改为：
-          #   1) 对比固定基线提交 88db977 的树对象（只需 tree，不下载 blob）；
-          #   2) 与基线内容完全一致的文件，沿用当时缓存对应的 mtime（179 个文件用提交时间，其余用 1）；
-          #   3) 基线之后内容发生变化的新文件/改动文件，用 Git blob SHA 映射到 2000~2024 的固定 mtime，
-          #      内容不变则跨 run 永远相同，内容一变 mtime 必变，从而只重编真正改动的包。
-          # 基线映射在 ci/source-mtime-baseline.json；等缓存已经是新算法产物后可去掉基线对齐逻辑。
-          git clone --filter=blob:none --depth=50 --no-checkout -b master https://github.com/fxfall/ZWRT.git zwrt
-          BASELINE_COMMIT="$(python3 -c 'import json; print(json.load(open("ci/source-mtime-baseline.json"))["baseline_commit"])')"
-          git -C zwrt fetch --filter=blob:none --depth=1 origin "${BASELINE_COMMIT}" || true
-          git -C zwrt checkout -q master
-          python3 - <<'PY_RESTORE_MTIME'
-          import json, os, subprocess
-          repo = "zwrt"
-          cfg = json.load(open("ci/source-mtime-baseline.json"))
-          explicit = cfg["explicit_mtimes"]
-          fallback = cfg["fallback_mtime"]
-          baseline_commit = cfg["baseline_commit"]
-          # 内容哈希映射区间：2000-01-01 ~ 2024-12-31（全部早于缓存 stamp 时间，避免误判为新文件）
-          HASH_BASE_MTIME = 946684800
-          HASH_MTIME_SPAN = 788918400
+          zwrt/build_dir/toolchain-*
 
-          def ls_tree_blobs(commit):
-              try:
-                  out = subprocess.check_output(
-                      ["git", "-C", repo, "ls-tree", "-r", "-z", commit],
-                      stderr=subprocess.DEVNULL)
-              except subprocess.CalledProcessError:
-                  return None
-              blobs = {}
-              for ent in out.split(b"\0"):
-                  if not ent:
-                      continue
-                  meta, path = ent.split(b"\t", 1)
-                  parts = meta.decode().split()
-                  if len(parts) < 3 or parts[1] != "blob":
-                      continue
-                  blobs[path.decode("utf-8", "surrogateescape")] = parts[2]
-              return blobs
+          zwrt/staging_dir/host
 
-          baseline = ls_tree_blobs(baseline_commit)
-          out = subprocess.check_output(["git", "-C", repo, "ls-files", "-s", "-z"])
-          reused = changed = missing = 0
-          for ent in out.split(b"\0"):
-              if not ent:
-                  continue
-              meta, path = ent.split(b"\t", 1)
-              parts = meta.decode().split()
-              if len(parts) < 3 or parts[2] != "0":
-                  continue
-              blob = parts[1]
-              rel = path.decode("utf-8", "surrogateescape")
-              if baseline is not None and baseline.get(rel) == blob:
-                  mt = explicit.get(rel, fallback)
-                  reused += 1
-              else:
-                  mt = HASH_BASE_MTIME + (int(blob[:8], 16) % HASH_MTIME_SPAN)
-                  changed += 1
-              try:
-                  os.utime(os.path.join(repo, rel), (mt, mt), follow_symlinks=False)
-              except FileNotFoundError:
-                  missing += 1
-          print(f"[cache] 源码 mtime：基线 {baseline_commit[:7]} 未变复用 {reused} 个，内容变化/新增 {changed} 个使用内容哈希"
-                f"（基线树={'可用' if baseline is not None else '不可用'}，缺失文件 {missing}）")
-          PY_RESTORE_MTIME
-          # tools/toolchain 源码树签名：SG350H / G7615 共用同一份工具链缓存，避免两个并发 job 各存一份。
-          TOOLCHAIN_SIG=$(git -C zwrt rev-parse HEAD:tools HEAD:toolchain | sha256sum | cut -c1-16)
-          echo "toolchain_sig=${TOOLCHAIN_SIG}" >> "$GITHUB_OUTPUT"
-          SHA=$(git -C zwrt rev-parse --short HEAD)
-          DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
-          DISPLAY=$(TZ='Asia/Shanghai' date +'%Y-%m-%d')
-          REV="r${RUN_NUM}-${SHA}"
-          # getver.sh 的 try_version() 只读源码根的 version 文件，格式符合 fwupdate 的 parse_revision 正则
-          printf '%s\n' "${REV}" > zwrt/version
-          echo "[fwupdate] 固件 revision = ${REV}（写入 zwrt/version）"
-          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
-          echo "date=${DATE}" >> "$GITHUB_OUTPUT"
-          echo "display=${DISPLAY}" >> "$GITHUB_OUTPUT"
-          echo "rev=${REV}" >> "$GITHUB_OUTPUT"
+          zwrt/staging_dir/toolchain-*
 
-      # 缓存目录分成两类：
-      # 1) base：交叉工具链 + host 工具。SG350H 与 G7615 共用同一份 key，不再每个 run 存一份重复归档。
-      # 2) pkg：按 subtarget 隔离的 target 包构建目录 + 目标 staging。
-      #    OpenWrt 的 .prepared/.configured/.built 在 build_dir/target-*/<pkg>/ 内，
-      #    .pkgdir/*.installed 与 staging_dir/target-*/stamp/.pkg_installed 也在 target 目录；
-      #    不缓存这些目录时，所有目标包每次都会完整重编。
-      # .ccache 与 dl 不再跨 run 缓存，把 10 GB 配额让给包构建目录（dl 重新下载约 30 秒）。
-      # 首次切换到新缓存布局时尝试复用旧版 toolchain 缓存，避免一次性全量重编工具链；
-      # 旧缓存包含整个 staging_dir，恢复后立刻删掉 target 目录，只保留 host/toolchain 部分。
-      - name: Restore legacy toolchain cache (one-time migration)
-        continue-on-error: true
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            zwrt/staging_dir
-            zwrt/build_dir/host
-            zwrt/build_dir/toolchain-*
-          key: zwrt-legacy-toolchain-unused
-          restore-keys: |
-            zwrt-toolchain-nnp-
+          '
+        key: zwrt-base-${{ steps.zwrt.outputs.toolchain_sig }}
+        restore-keys: 'zwrt-base-
 
-      - name: Drop legacy target staging
-        run: |
-          rm -rf zwrt/staging_dir/target-* zwrt/staging_dir/root-* 2>/dev/null || true
+          '
+    - name: Restore package build cache
+      id: pkg_cache
+      uses: actions/cache/restore@v4
+      with:
+        path: 'zwrt/build_dir/target-*
 
-      # 同样一次性复用旧版内核缓存，避免首次切换布局时额外重编内核。
-      - name: Restore legacy kernel cache (one-time migration)
-        continue-on-error: true
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            zwrt/build_dir/target-*/linux-zte_*
-          key: zwrt-legacy-kernel-unused
-          restore-keys: |
-            zwrt-kernel-${{ steps.parse.outputs.subtarget }}-
+          zwrt/build_dir/hostpkg
 
-      - name: Restore shared toolchain & host cache
-        id: base_cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            zwrt/build_dir/host
-            zwrt/build_dir/toolchain-*
-            zwrt/staging_dir/host
-            zwrt/staging_dir/toolchain-*
-          key: zwrt-base-${{ steps.zwrt.outputs.toolchain_sig }}
-          restore-keys: |
-            zwrt-base-
+          zwrt/staging_dir/target-*
 
-      - name: Restore package build cache
-        id: pkg_cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            zwrt/build_dir/target-*
-            zwrt/build_dir/hostpkg
-            zwrt/staging_dir/target-*
-            zwrt/staging_dir/hostpkg
-          key: zwrt-pkg-${{ steps.parse.outputs.subtarget }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            zwrt-pkg-${{ steps.parse.outputs.subtarget }}-
+          zwrt/staging_dir/hostpkg
 
-      - name: Reset rootfs staging
-        run: |
-          # 每个 run 的 DISTRIB_REVISION 都不同，旧 rootfs 目录不能复用；
-          # 只清 root-*，保留包构建目录与 .pkgdir，让包从缓存产物重新装入本次 rootfs（不重编）。
-          rm -rf zwrt/build_dir/target-*/root-* \
-                 zwrt/build_dir/target-*/root.orig-* \
-                 zwrt/staging_dir/target-*/root-* 2>/dev/null || true
+          '
+        key: zwrt-pkg-${{ steps.parse.outputs.subtarget }}-${{ github.run_id }}-${{
+          github.run_attempt }}
+        restore-keys: 'zwrt-pkg-${{ steps.parse.outputs.subtarget }}-
 
-      - name: Force base-files rebuild for this run's revision
-        run: |
-          # 包缓存会复用 base-files 的 .built/.pkgdir，但本 run 的 DISTRIB_REVISION（r<run号>-<sha>）
-          # 与上次不同，必须重跑 base-files 的 install，rootfs 里的 /etc/openwrt_release、
-          # /etc/openwrt_version、/etc/banner 才会写入新版本号。该包只做 sed/复制，重编成本极低。
-          rm -f zwrt/build_dir/target-*/base-files/.built \
-                zwrt/build_dir/target-*/base-files/.built_check \
-                zwrt/staging_dir/target-*/stamp/.base-files_installed 2>/dev/null || true
+          '
+    - name: Reset rootfs staging
+      run: "# 每个 run 的 DISTRIB_REVISION 都不同，旧 rootfs 目录不能复用；\n# 只清 root-*，保留包构建目录与\
+        \ .pkgdir，让包从缓存产物重新装入本次 rootfs（不重编）。\nrm -rf zwrt/build_dir/target-*/root-*\
+        \ \\\n       zwrt/build_dir/target-*/root.orig-* \\\n       zwrt/staging_dir/target-*/root-*\
+        \ 2>/dev/null || true\n"
+    - name: Force base-files rebuild for this run's revision
+      run: "# 包缓存会复用 base-files 的 .built/.pkgdir，但本 run 的 DISTRIB_REVISION（r<run号>-<sha>）\n\
+        # 与上次不同，必须重跑 base-files 的 install，rootfs 里的 /etc/openwrt_release、\n# /etc/openwrt_version、/etc/banner\
+        \ 才会写入新版本号。该包只做 sed/复制，重编成本极低。\nrm -f zwrt/build_dir/target-*/base-files/.built\
+        \ \\\n      zwrt/build_dir/target-*/base-files/.built_check \\\n      zwrt/staging_dir/target-*/stamp/.base-files_installed\
+        \ 2>/dev/null || true\n"
+    - name: Add custom feeds / plugins
+      working-directory: zwrt
+      run: '# 第三方 feed 不锁版本，始终跟随各自默认分支最新代码。
 
-      - name: Add custom feeds / plugins
-        working-directory: zwrt
-        run: |
-          # 第三方 feed 不锁版本，始终跟随各自默认分支最新代码。
-          # rtp2httpd 必须置顶：luci / packages feed 也带同名 luci-app-rtp2httpd / rtp2httpd，
-          # scripts/feeds install -a 对同名包「先到先得」，置顶才会归属 stackia feed，
-          # 从而拿到带「打开播放器页面」按钮的新版页面（之前排障的核心点）。
-          sed -i '/^src-git rtp2httpd /d' feeds.conf.default
-          sed -i '1i src-git rtp2httpd https://github.com/stackia/rtp2httpd.git' feeds.conf.default
-          # Vantage 主题 + 仪表盘（configs/my.config 里已默认勾选）
-          sed -i '/^src-git vantage /d' feeds.conf.default
-          echo 'src-git vantage https://github.com/anothaDev/luci-theme-vantage.git' >> feeds.conf.default
-          # ghboost（configs/my.config 里已默认勾选）
-          sed -i '/^src-git ghboost /d' feeds.conf.default
-          echo 'src-git ghboost https://github.com/wzdddyy/luci-app-ghboost.git' >> feeds.conf.default
-          cat feeds.conf.default
+        # rtp2httpd 必须置顶：luci / packages feed 也带同名 luci-app-rtp2httpd / rtp2httpd，
 
-      - name: Update & install feeds
-        working-directory: zwrt
-        run: |
-          # 上游偶尔改写分支历史导致 feeds.conf.default 里的 ^sha pin 失效
-          # （git 报 "upload-pack: not our ref <sha>"）。不要一次性去掉所有 feed 的 pin：
-          # 只在某个 feed 更新失败时，仅去掉该 feed 的 ^sha 后重试；
-          # 第三方 feed 未写 ^sha，始终保持跟随最新。
-          if ! ./scripts/feeds update -a; then
-            echo "::warning::feeds update -a 失败，逐个 feed 定位并仅对失败项去 ^sha pin 重试"
-            for feed in $(sed -n 's/^src-git[[:space:]]\+\([^[:space:]]\+\).*/\1/p' feeds.conf.default); do
-              if ! ./scripts/feeds update "$feed"; then
-                echo "::warning::feed ${feed} 更新失败，仅去掉 ${feed} 的 ^sha pin 后重试"
-                sed -i -E "s#^(src-git ${feed}[[:space:]]+https?://[^[:space:]]+)\^[0-9a-f]+#\1#" feeds.conf.default
-                ./scripts/feeds update "$feed"
-              fi
-            done
-          fi
-          ./scripts/feeds install -a
-          # 校验 rtp2httpd 同名包确实归属置顶的 stackia feed（带播放器按钮的新版）
-          link="$(readlink -f package/feeds/rtp2httpd/luci-app-rtp2httpd 2>/dev/null || true)"
-          if [ -n "$link" ]; then
-            echo "[ok] luci-app-rtp2httpd 来源：$link"
-          else
-            echo "::warning::luci-app-rtp2httpd 未从 rtp2httpd feed 安装，检查 feeds.conf.default 首行"
-          fi
+        # scripts/feeds install -a 对同名包「先到先得」，置顶才会归属 stackia feed，
 
-      - name: Normalize feed source mtimes
-        run: |
-          # scripts/feeds 每次都是 depth=1 新鲜 clone，文件 mtime 是当前时间；
-          # 不归一化的话，缓存里的包 .prepared 哈希和 timestamp.pl 都会认为源码变了，
-          # 目标包构建目录缓存（缓存了所有目标的 .built/.pkgdir）就会全部失效。
-          # 同一 feed commit 下统一设为该 commit 时间，内容不变时 mtime 稳定；feed 更新到新
-          # commit 时时间变化，仍能触发对应包重编。
-          python3 - <<'PY_FEED_MTIME'
-          import os, subprocess
-          feed_root = "zwrt/feeds"
-          if not os.path.isdir(feed_root):
-              raise SystemExit(0)
-          total = 0
-          for name in sorted(os.listdir(feed_root)):
-              repo = os.path.join(feed_root, name)
-              if not os.path.isdir(os.path.join(repo, ".git")):
-                  continue
-              try:
-                  ts = int(subprocess.check_output(
-                      ["git", "-C", repo, "log", "-1", "--format=%ct"],
-                      text=True).strip())
-                  files = subprocess.check_output(
-                      ["git", "-C", repo, "ls-files", "-z"]).decode("utf-8", "ignore").split("\0")
-              except subprocess.CalledProcessError:
-                  continue
-              count = 0
-              for rel in files:
-                  if not rel:
-                      continue
-                  path = os.path.join(repo, rel)
-                  if not os.path.lexists(path):
-                      continue
-                  try:
-                      os.utime(path, (ts, ts), follow_symlinks=False)
-                      count += 1
-                  except OSError:
-                      try:
-                          os.utime(path, (ts, ts))
-                          count += 1
-                      except OSError:
-                          pass
-              total += count
-              print(f"[cache] feed 源码 mtime 归一化: {name} -> {ts} ({count} 个文件)")
-          print(f"[cache] feed 源码 mtime 归一化完成，共 {total} 个文件")
-          PY_FEED_MTIME
+        # 从而拿到带「打开播放器页面」按钮的新版页面（之前排障的核心点）。
 
-      - name: Patch upstream build issues (drop prplmesh defaults)
-        working-directory: zwrt
-        run: |
-          set -e
-          # [本地定制，非上游默认流程] 本固件不使用 prplMesh。
-          # 上游 ZTE 机型 profile 通过 ZTE_WIFI_MESH_PACKAGES 把 prplmesh + prplmesh-helper
-          # 默认强选进 G7615 等多机型 rootfs（Kconfig 会将其恢复为 m，无法只在 .config 关闭）。
-          # 这里清空该变量，只移除这两个包；zmesh 主控/agent 体系不受影响，
-          # 子节点所需的 agent 仍由 zmesh-agent 提供。
-          MF=target/linux/zte/image/Makefile
-          python3 - "$MF" <<'PY_DROP_PRPLMESH'
-          import re, sys
-          path = sys.argv[1]
-          src = open(path).read()
-          patched = re.sub(r'^ZTE_WIFI_MESH_PACKAGES := \\\n(?:\t.*\n)+', '', src, flags=re.M)
-          if patched != src:
-              open(path, 'w').write(patched)
-              print("[patch] 已移除 ZTE_WIFI_MESH_PACKAGES（prplmesh / prplmesh-helper）")
-          else:
-              print("[patch] ZTE_WIFI_MESH_PACKAGES 已不存在，跳过")
-          PY_DROP_PRPLMESH
-          if grep -q '^ZTE_WIFI_MESH_PACKAGES' "$MF"; then
-            echo "::error::未能移除 ZTE_WIFI_MESH_PACKAGES"
-            exit 1
-          fi
+        sed -i ''/^src-git rtp2httpd /d'' feeds.conf.default
 
-      - name: Apply .config
-        env:
-          DEVICES: ${{ steps.parse.outputs.devices }}
-          SUBTARGET: ${{ steps.parse.outputs.subtarget }}
-          CONFIG_FILE: ${{ inputs.config_file || 'configs/my.config' }}
-          BUILD_DATE: ${{ steps.zwrt.outputs.date }}
-          ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
-          ALL_KMODS: ${{ inputs.all_kmods || false }}
-        run: |
-          set -e -o pipefail
-          # 只写入有效配置行 + 显式禁用行：
-          # make defconfig 会 include .config 当 Makefile 解析，CI 的 make/locale 组合
-          # 会把中文注释里的字节误判为续行符，导致 ".config:N: *** missing separator"。
-          # 普通注释对编译无作用，过滤掉彻底规避该问题；但 OpenWrt 的
-          # "# CONFIG_xxx is not set" 是有语义的禁用项，必须保留（否则没法关掉
-          # 默认变体，例如 ip-tiny 与设备自带的 ip-full 冲突）。
-          tr -d '\r' < "${CONFIG_FILE}" \
-            | grep -E '^[^#]|^# CONFIG_[A-Za-z0-9_-]+ is not set$' \
-            | grep -v '^[[:space:]]*$' > zwrt/.config
-          # 与 VIKINGYFY/OpenWRT-CI 同理：启用多机型模式，同一 .config 里逐个勾选
-          # CONFIG_TARGET_DEVICE_<target>_<sub>_DEVICE_<机型>=y，一次 make 就会把所选全部机型的固件一起编出来
-          # （旧写法 CONFIG_TARGET_<target>_<sub>_DEVICE_xxx 是单选 choice，只能选一个，必须清掉）
-          # master 分支把 zx279133 / zx279132 拆为两个独立 subtarget，这里按本次解析结果只保留一个。
-          sed -i -e '/^CONFIG_TARGET_zte_zx279133=y$/d' \
-                 -e '/^CONFIG_TARGET_zte_zx279132=y$/d' \
-                 -e '/^CONFIG_TARGET_zte_zx279133_DEVICE_/d' \
-                 -e '/^CONFIG_TARGET_zte_zx279132_DEVICE_/d' \
-                 -e '/^CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_/d' \
-                 -e '/^CONFIG_TARGET_DEVICE_zte_zx279132_DEVICE_/d' \
-                 -e '/^CONFIG_TARGET_MULTI_PROFILE=/d' \
-                 -e '/^CONFIG_TARGET_PER_DEVICE_ROOTFS=/d' zwrt/.config
-          grep -q '^CONFIG_TARGET_zte=y$' zwrt/.config || echo "CONFIG_TARGET_zte=y" >> zwrt/.config
-          echo "CONFIG_TARGET_zte_${SUBTARGET}=y" >> zwrt/.config
-          echo "CONFIG_TARGET_MULTI_PROFILE=y" >> zwrt/.config
-          # 每机型独立 rootfs：各机型只带自己 profile 的包（WiFi 驱动等），跟单独编译时一致
-          echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y" >> zwrt/.config
-          for d in ${DEVICES}; do
-            echo "CONFIG_TARGET_DEVICE_zte_${SUBTARGET}_DEVICE_${d}=y" >> zwrt/.config
-          done
-          echo "--- 本次 subtarget：${SUBTARGET}；机型：${DEVICES}，有效配置 $(wc -l < zwrt/.config) 行 ---"
-          if [ "${ENABLE_CCACHE}" = "true" ]; then
-            printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> zwrt/.config
-          fi
-          if [ "${ALL_KMODS}" = "true" ]; then
-            echo "CONFIG_ALL_KMODS=y" >> zwrt/.config
-          fi
-          cd zwrt
-          make defconfig
-          grep -q "^CONFIG_TARGET_zte_${SUBTARGET}=y" .config \
-            || { echo "::error::subtarget ${SUBTARGET} 未生效"; exit 1; }
-          grep -q "CONFIG_TARGET_MULTI_PROFILE=y" .config \
-            || { echo "::error::多机型模式 CONFIG_TARGET_MULTI_PROFILE 未生效"; exit 1; }
-          for d in ${DEVICES}; do
-            grep -q "CONFIG_TARGET_DEVICE_zte_${SUBTARGET}_DEVICE_${d}=y" .config \
-              || { echo "::error::机型 ${d}（${SUBTARGET}）未生效，请检查机型名称与 subtarget"; exit 1; }
-          done
-          # 打包前自检 iproute2 变体：ip-full 与 ip-tiny 都 PROVIDE 虚拟包 ip，
-          # 两者同为 =y 时 apk 安装会报冲突（ip-full conflicts ip-tiny[ip=...]），
-          # 导致 package/install 阶段构建失败。ZWRT 各机型 DEVICE_PACKAGES 默认
-          # 用 ip-full，这里守住「只装 ip-full、禁掉 ip-tiny」。
-          if grep -q '^CONFIG_PACKAGE_ip-tiny=y' .config || ! grep -q '^CONFIG_PACKAGE_ip-full=y' .config; then
-            echo "::warning::检测到 ip-full/ip-tiny 变体冲突，强制改为只选中 ip-full"
-            sed -i -e 's/^CONFIG_PACKAGE_ip-tiny=[ym]$/# CONFIG_PACKAGE_ip-tiny is not set/' \
-                   -e 's/^# CONFIG_PACKAGE_ip-full is not set$/CONFIG_PACKAGE_ip-full=y/' \
-                   -e 's/^CONFIG_PACKAGE_ip-full=[m]$/CONFIG_PACKAGE_ip-full=y/' .config
-            grep -q 'PACKAGE_ip-tiny' .config || echo '# CONFIG_PACKAGE_ip-tiny is not set' >> .config
-            grep -q 'PACKAGE_ip-full' .config || echo 'CONFIG_PACKAGE_ip-full=y' >> .config
-            # 重新收敛一次依赖（ip-full 已=y，wireguard-tools 等的 ip 依赖不会再拉回 ip-tiny）
-            make defconfig
-          fi
-          grep -q '^CONFIG_PACKAGE_ip-full=y' .config \
-            || { echo "::error::ip-full 未选中，打包会缺 ip 工具"; exit 1; }
-          if grep -q '^CONFIG_PACKAGE_ip-tiny=y' .config; then
-            echo "::error::ip-tiny 仍与 ip-full 同时选中，构建会失败，终止"; exit 1
-          fi
-          echo "--- iproute2 变体 ---"
-          grep -E 'PACKAGE_ip-(full|tiny)' .config | sed -n '1,4p'
-          # 打包前自检防火墙实现：firewall(fw3) 与 firewall4 都 PROVIDE 虚拟包
-          # uci-firewall 且互相 CONFLICTS，同时选中会让 apk 安装失败：
-          #   firewall conflicts firewall4[uci-firewall=...]
-          # luci-app-firewall 的 +uci-firewall 会默认解析到旧版 firewall，
-          # 而各机型 DEVICE_PACKAGES 默认带 firewall4，这里守住「只装 firewall4」。
-          if grep -q '^CONFIG_PACKAGE_firewall=y' .config || ! grep -q '^CONFIG_PACKAGE_firewall4=y' .config; then
-            echo "::warning::检测到 firewall/firewall4 冲突，强制改为只选中 firewall4"
-            sed -i -e 's/^CONFIG_PACKAGE_firewall=[ym]$/# CONFIG_PACKAGE_firewall is not set/' \
-                   -e 's/^# CONFIG_PACKAGE_firewall4 is not set$/CONFIG_PACKAGE_firewall4=y/' \
-                   -e 's/^CONFIG_PACKAGE_firewall4=[m]$/CONFIG_PACKAGE_firewall4=y/' .config
-            grep -q 'PACKAGE_firewall is not set' .config || echo '# CONFIG_PACKAGE_firewall is not set' >> .config
-            grep -q 'PACKAGE_firewall4' .config || echo 'CONFIG_PACKAGE_firewall4=y' >> .config
-            make defconfig
-          fi
-          grep -q '^CONFIG_PACKAGE_firewall4=y' .config \
-            || { echo "::error::firewall4 未选中，机型默认包会再拉入旧版 firewall 冲突"; exit 1; }
-          if grep -q '^CONFIG_PACKAGE_firewall=y' .config; then
-            echo "::error::firewall 与 firewall4 同时选中，打包会冲突，终止"; exit 1
-          fi
-          echo "--- 防火墙实现 ---"
-          grep -E 'PACKAGE_firewall(4)?=' .config | sed -n '1,4p'
-          echo "--- 已生效的设备符号 ---"
-          grep "CONFIG_TARGET_DEVICE_zte_${SUBTARGET}_DEVICE_.*=y" .config
-          # 版本号须在 defconfig 之后追加（否则会被 Kconfig 丢弃）。
-          printf 'CONFIG_VERSION_NUMBER="25.12-v4.0-%s"\n' "${BUILD_DATE}" >> .config
-          grep -q '^CONFIG_VERSION_NUMBER="25.12-v4.0-'"${BUILD_DATE}"'"' .config \
-            || { echo "::error::版本号写入 .config 失败"; exit 1; }
-          echo "--- 固件版本号 ---"
-          grep '^CONFIG_VERSION_NUMBER=' .config
+        sed -i ''1i src-git rtp2httpd https://github.com/stackia/rtp2httpd.git'' feeds.conf.default
 
-      - name: Download sources
-        working-directory: zwrt
-        run: |
-          make download -j8 || make -j1 download V=s
-          find dl -size -1024c -exec rm -f {} \;
-          # 下载得到的源码包每次都会带当前 mtime，而 OpenWrt 把 dl 中的源码包作为
-          # STAMP_PREPARED 的前置依赖；时间戳变新会导致已缓存的所有包被判定需要重编。
-          # 内容与哈希校验不变，仅把下载文件的 mtime 回拨到固定旧时间，消除跨 run 差异。
-          find dl -type f -exec touch -d '2000-01-01 00:00:00 UTC' {} +
+        # Vantage 主题 + 仪表盘（configs/my.config 里已默认勾选）
 
-      - name: Patch upstream build issues (zte-pon-tools)
-        working-directory: zwrt
-        run: |
-          set -e
-          # [本地 CI 补丁，非上游流程] master 当前把 zte_pon.h 安装到
-          # $(STAGING_DIR)/usr/include/linux/zte_pon.h，但 zte-pon-tools 的
-          # Makefile 没有把 staging include 路径加进 TARGET_CPPFLAGS，干净构建
-          # 会报 fatal error: linux/zte_pon.h: No such file or directory。
-          # 这里只补一行 include 路径，不改其它编译参数；上游修复后可去掉。
-          MF=package/zte/zte-pon-tools/Makefile
-          if ! grep -q '^TARGET_CPPFLAGS += -I\$(STAGING_DIR)/usr/include$' "$MF"; then
-            sed -i '/^include \$(INCLUDE_DIR)\/package.mk$/a\
-          # [local build fix] find linux/zte_pon.h staged by kmod-nnp\
-          TARGET_CPPFLAGS += -I$(STAGING_DIR)/usr/include' "$MF"
-          fi
-          grep -q '^TARGET_CPPFLAGS += -I\$(STAGING_DIR)/usr/include$' "$MF"
-          echo "--- zte-pon-tools 补丁后编译参数 ---"
-          grep -n 'TARGET_CPPFLAGS' "$MF"
+        sed -i ''/^src-git vantage /d'' feeds.conf.default
 
-      - name: Build firmware
-        working-directory: zwrt
-        env:
-          ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
-        run: |
-          if [ "${ENABLE_CCACHE}" = "true" ]; then
-            CCACHE_DIR="$PWD/.ccache" ccache -z || true
-          fi
-          # 一条 make 编出所有已勾选机型的固件；保持与旧流程一致，按 CPU 核数并行（runner 为 4 核）。
-          # 并行阶段失败时不要退回 -j1（会把剩余包从并行变成单线程全量重编）：
-          # 先用 -j2 V=s 重试，同时把最近失败包的 compile.txt 尾部打印出来，便于定位 glib2 等包的失败原因。
-          JOBS=$(nproc)
-          echo "[build] 并行度 -j${JOBS}；失败后兜底 -j2 V=s 并打印最近失败包日志"
-          dump_failed_logs() {
-            echo "::group::最近失败的包编译日志"
-            find logs -name compile.txt -mmin -15 -print0 2>/dev/null \
-              | xargs -0 -r -I{} sh -c 'echo "--- {} ---"; tail -n 80 "{}"' || true
-            echo "::endgroup::"
-          }
-          if ! make -j"${JOBS}"; then
-            echo "::warning::并行构建失败，先打印失败包日志，再用 -j2 V=s 重试"
-            dump_failed_logs
-            make -j2 V=s || {
-              echo "::error::编译失败，最近失败的包日志如下"
-              dump_failed_logs
-              exit 1
-            }
-          fi
-          if [ "${ENABLE_CCACHE}" = "true" ]; then
-            echo "===== ccache 命中率统计 ====="
-            CCACHE_DIR="$PWD/.ccache" ccache -s || true
-          fi
+        echo ''src-git vantage https://github.com/anothaDev/luci-theme-vantage.git''
+        >> feeds.conf.default
 
-      - name: Verify firmware version in rootfs
-        env:
-          BUILD_DATE: ${{ steps.zwrt.outputs.date }}
-          REV: ${{ steps.zwrt.outputs.rev }}
-        run: |
-          FOUND=0
-          while IFS= read -r REL; do
-            [ -n "${REL}" ] || continue
-            FOUND=$((FOUND + 1))
-            echo "--- ${REL} ---"
-            cat "${REL}"
-            if ! grep -q "25.12-v4.0-${BUILD_DATE}" "${REL}"; then
-              echo "::error::版本号没进固件，仍是默认值（检查 CONFIG_VERSION_NUMBER 是否被丢弃）：${REL}"
-              exit 1
-            fi
-            # fwupdate 靠 DISTRIB_REVISION 比对版本，必须为 r<run号>-<sha>，否则永远检测不到更新
-            if ! grep -q "DISTRIB_REVISION='${REV}'" "${REL}"; then
-              echo "::error::DISTRIB_REVISION 不是期望的 ${REV}（fwupdate 将无法检测更新）：${REL}"
-              exit 1
-            fi
-          done < <(find zwrt/build_dir -maxdepth 10 -path "*/root-*/etc/openwrt_release" 2>/dev/null)
-          if [ "${FOUND}" -eq 0 ]; then
-            echo "::warning::没找到 rootfs 里的 /etc/openwrt_release，跳过版本号自检"
-          else
-            echo "版本号已写入（${FOUND} 份 rootfs）：ImmortalWrt 25.12-v4.0-${BUILD_DATE} / ${REV}"
-          fi
+        # ghboost（configs/my.config 里已默认勾选）
 
-      - name: Trim rootfs staging & report cache sizes
-        if: success()
-        run: |
-          # 镜像已经生成，cache 不需要保存旧 rootfs 目录；清掉可显著减小包缓存归档，
-          # 下一轮由 Reset rootfs staging 再重建 rootfs，包本身仍从 .pkgdir 直接装入。
-          rm -rf zwrt/build_dir/target-*/root-* \
-                 zwrt/build_dir/target-*/root.orig-* \
-                 zwrt/staging_dir/target-*/root-* 2>/dev/null || true
-          du -sh zwrt/build_dir/target-* zwrt/staging_dir/target-* \
-                 zwrt/build_dir/hostpkg zwrt/staging_dir/hostpkg \
-                 zwrt/build_dir/host zwrt/build_dir/toolchain-* \
-                 zwrt/staging_dir/host zwrt/staging_dir/toolchain-* 2>/dev/null || true
+        sed -i ''/^src-git ghboost /d'' feeds.conf.default
 
-      - name: Save shared toolchain & host cache
-        id: save_base
-        if: success() && steps.base_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            zwrt/build_dir/host
-            zwrt/build_dir/toolchain-*
-            zwrt/staging_dir/host
-            zwrt/staging_dir/toolchain-*
-          key: zwrt-base-${{ steps.zwrt.outputs.toolchain_sig }}
+        echo ''src-git ghboost https://github.com/wzdddyy/luci-app-ghboost.git'' >>
+        feeds.conf.default
 
-      - name: Save package build cache
-        id: save_pkg
-        if: success()
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            zwrt/build_dir/target-*
-            zwrt/build_dir/hostpkg
-            zwrt/staging_dir/target-*
-            zwrt/staging_dir/hostpkg
-          key: zwrt-pkg-${{ steps.parse.outputs.subtarget }}-${{ github.run_id }}-${{ github.run_attempt }}
+        cat feeds.conf.default
 
-      - name: Collect artifacts
-        env:
-          ALL_KMODS: ${{ inputs.all_kmods || false }}
-          DEVICES: ${{ steps.parse.outputs.devices }}
-          SUBTARGET: ${{ steps.parse.outputs.subtarget }}
-          BUILD_DATE: ${{ steps.zwrt.outputs.date }}
-          REV: ${{ steps.zwrt.outputs.rev }}
-        run: |
-          set -e
-          mkdir -p release
-          OUT="zwrt/bin/targets/zte/${SUBTARGET}"
-          # 长机型名排前面，避免 zte_zxslc-sr1010 把 zte_zxslc-sr1010-max 误认成自己
-          SORTED="$(for d in ${DEVICES}; do echo "${#d} ${d}"; done | sort -rn | awk '{print $2}')"
-          # 在机型名后插入编译日期：...-star_sg350h-20261216-squashfs-sysupgrade.bin
-          for f in "${OUT}"/*; do
-            [ -f "${f}" ] || continue
-            base="$(basename "${f}")"
-            new="${base}"
-            for d in ${SORTED}; do
-              # ZX279132 机型（如 zte_g7615 / zte_g7615a / cmdc_dcmg150）的镜像前缀是
-              # zwrt-zte-zx279132-，ZX279133 机型是 zwrt-zte-zx279133-，两者都要匹配，
-              # 否则日期插不进去，Publish 阶段的 *-<device>-<date>-* 会漏掉固件。
-              for soc in zx279133 zx279132; do
-                pfx="zwrt-zte-${soc}-${d}"
-                case "${base}" in
-                  "${pfx}-"*) new="${pfx}-${BUILD_DATE}-${base#"${pfx}-"}"; break 2 ;;
-                  "${pfx}."*) break 2 ;;
-                esac
-              done
-            done
-            # fwupdate 只认以 -r<数字>-<sha>.bin 结尾的资产（见 fwupdate.uc 的 release_image 正则）。
-            # 给刷机包加版本号后缀，LuCI「固件更新」才能读到版本并提示升级。
-            case "${new}" in
-              *-squashfs-sysupgrade.bin) new="${new%.bin}-${REV}.bin" ;;
-            esac
-            cp -v "${f}" "release/${new}"
-          done
-          if [ "${ALL_KMODS}" = "true" ] && [ -d "${OUT}/packages" ]; then
-            tar -C "${OUT}" -cf - packages | zstd -T0 -9 -o release/zwrt-kmods-packages.tar.zst
-          fi
-          echo "=== 本次全部产物 ==="
-          ls -lh release/
+        '
+    - name: Update & install feeds
+      working-directory: zwrt
+      run: "# 上游偶尔改写分支历史导致 feeds.conf.default 里的 ^sha pin 失效\n# （git 报 \"upload-pack:\
+        \ not our ref <sha>\"）。不要一次性去掉所有 feed 的 pin：\n# 只在某个 feed 更新失败时，仅去掉该 feed\
+        \ 的 ^sha 后重试；\n# 第三方 feed 未写 ^sha，始终保持跟随最新。\nif ! ./scripts/feeds update -a;\
+        \ then\n  echo \"::warning::feeds update -a 失败，逐个 feed 定位并仅对失败项去 ^sha pin\
+        \ 重试\"\n  for feed in $(sed -n 's/^src-git[[:space:]]\\+\\([^[:space:]]\\\
+        +\\).*/\\1/p' feeds.conf.default); do\n    if ! ./scripts/feeds update \"\
+        $feed\"; then\n      echo \"::warning::feed ${feed} 更新失败，仅去掉 ${feed} 的 ^sha\
+        \ pin 后重试\"\n      sed -i -E \"s#^(src-git ${feed}[[:space:]]+https?://[^[:space:]]+)\\\
+        ^[0-9a-f]+#\\1#\" feeds.conf.default\n      ./scripts/feeds update \"$feed\"\
+        \n    fi\n  done\nfi\n./scripts/feeds install -a\n# 校验 rtp2httpd 同名包确实归属置顶的\
+        \ stackia feed（带播放器按钮的新版）\nlink=\"$(readlink -f package/feeds/rtp2httpd/luci-app-rtp2httpd\
+        \ 2>/dev/null || true)\"\nif [ -n \"$link\" ]; then\n  echo \"[ok] luci-app-rtp2httpd\
+        \ 来源：$link\"\nelse\n  echo \"::warning::luci-app-rtp2httpd 未从 rtp2httpd feed\
+        \ 安装，检查 feeds.conf.default 首行\"\nfi\n"
+    - name: Normalize feed source mtimes
+      run: "# scripts/feeds 每次都是 depth=1 新鲜 clone，文件 mtime 是当前时间；\n# 不归一化的话，缓存里的包\
+        \ .prepared 哈希和 timestamp.pl 都会认为源码变了，\n# 目标包构建目录缓存（缓存了所有目标的 .built/.pkgdir）就会全部失效。\n\
+        # 同一 feed commit 下统一设为该 commit 时间，内容不变时 mtime 稳定；feed 更新到新\n# commit 时时间变化，仍能触发对应包重编。\n\
+        python3 - <<'PY_FEED_MTIME'\nimport os, subprocess\nfeed_root = \"zwrt/feeds\"\
+        \nif not os.path.isdir(feed_root):\n    raise SystemExit(0)\ntotal = 0\nfor\
+        \ name in sorted(os.listdir(feed_root)):\n    repo = os.path.join(feed_root,\
+        \ name)\n    if not os.path.isdir(os.path.join(repo, \".git\")):\n       \
+        \ continue\n    try:\n        ts = int(subprocess.check_output(\n        \
+        \    [\"git\", \"-C\", repo, \"log\", \"-1\", \"--format=%ct\"],\n       \
+        \     text=True).strip())\n        files = subprocess.check_output(\n    \
+        \        [\"git\", \"-C\", repo, \"ls-files\", \"-z\"]).decode(\"utf-8\",\
+        \ \"ignore\").split(\"\\0\")\n    except subprocess.CalledProcessError:\n\
+        \        continue\n    count = 0\n    for rel in files:\n        if not rel:\n\
+        \            continue\n        path = os.path.join(repo, rel)\n        if\
+        \ not os.path.lexists(path):\n            continue\n        try:\n       \
+        \     os.utime(path, (ts, ts), follow_symlinks=False)\n            count +=\
+        \ 1\n        except OSError:\n            try:\n                os.utime(path,\
+        \ (ts, ts))\n                count += 1\n            except OSError:\n   \
+        \             pass\n    total += count\n    print(f\"[cache] feed 源码 mtime\
+        \ 归一化: {name} -> {ts} ({count} 个文件)\")\nprint(f\"[cache] feed 源码 mtime 归一化完成，共\
+        \ {total} 个文件\")\nPY_FEED_MTIME\n"
+    - name: Patch upstream build issues (drop prplmesh defaults)
+      working-directory: zwrt
+      run: "set -e\n# [本地定制，非上游默认流程] 本固件不使用 prplMesh。\n# 上游 ZTE 机型 profile 通过 ZTE_WIFI_MESH_PACKAGES\
+        \ 把 prplmesh + prplmesh-helper\n# 默认强选进 G7615 等多机型 rootfs（Kconfig 会将其恢复为 m，无法只在\
+        \ .config 关闭）。\n# 这里清空该变量，只移除这两个包；zmesh 主控/agent 体系不受影响，\n# 子节点所需的 agent 仍由\
+        \ zmesh-agent 提供。\nMF=target/linux/zte/image/Makefile\npython3 - \"$MF\" <<'PY_DROP_PRPLMESH'\n\
+        import re, sys\npath = sys.argv[1]\nsrc = open(path).read()\npatched = re.sub(r'^ZTE_WIFI_MESH_PACKAGES\
+        \ := \\\\\\n(?:\\t.*\\n)+', '', src, flags=re.M)\nif patched != src:\n   \
+        \ open(path, 'w').write(patched)\n    print(\"[patch] 已移除 ZTE_WIFI_MESH_PACKAGES（prplmesh\
+        \ / prplmesh-helper）\")\nelse:\n    print(\"[patch] ZTE_WIFI_MESH_PACKAGES\
+        \ 已不存在，跳过\")\nPY_DROP_PRPLMESH\nif grep -q '^ZTE_WIFI_MESH_PACKAGES' \"$MF\"\
+        ; then\n  echo \"::error::未能移除 ZTE_WIFI_MESH_PACKAGES\"\n  exit 1\nfi\n"
+    - name: Patch upstream build issues (apk stamp metadata)
+      working-directory: zwrt
+      run: "set -e\n# [本地 CI 补丁，非上游流程] apk 打包阶段会在包构建目录写入\n# apk-<arch>/<pkg>/{post-install,post-upgrade,pre-deinstall}\
+        \ 等控制脚本，\n# 时间晚于该包的 .built。而 include/package.mk 的 STAMP_BUILT rdep 规则\n# 只排除了\
+        \ */ipkg*，没有排除 */apk-*，导致 timestamp.pl 每次都认为\n# 构建目录有文件比 .built 新，所有带 apk\
+        \ 控制脚本的包在每轮缓存构建中\n# 都被判定需要重新编译（r46 缓存里 zlib 即因此被 r47 重编）。\n# 这里在重建判定中排除生成的\
+        \ apk-* 打包元数据；不改编译/链接产物。\n# 上游修复后可去掉此补丁。\nMK=include/package.mk\npython3 -\
+        \ \"$MK\" <<'PY_PATCH_APK_STAMP'\nimport sys\npath = sys.argv[1]\nsrc = open(path).read()\n\
+        old = '-x \"*/.dep_*\" -x \"*/ipkg*\"))'\nnew = '-x \"*/.dep_*\" -x \"*/ipkg*\"\
+        \ -x \"*/apk-*\"))'\nif old in src:\n    src = src.replace(old, new, 1)\n\
+        \    open(path, 'w').write(src)\n    print(\"[patch] STAMP_BUILT rdep 已排除\
+        \ apk-* 打包元数据\")\nelif new in src:\n    print(\"[patch] STAMP_BUILT rdep 已包含\
+        \ apk-* 排除，跳过\")\nelse:\n    raise SystemExit(\"::error::未找到预期的 STAMP_BUILT\
+        \ rdep 规则，上游 include/package.mk 可能已变更\")\nPY_PATCH_APK_STAMP\ngrep -qF --\
+        \ '-x \"*/apk-*\"' \"$MK\"\necho \"--- rdep built 规则 ---\"\ngrep -n 'STAMP_BUILT),,-x'\
+        \ \"$MK\""
+    - name: Apply .config
+      env:
+        DEVICES: ${{ steps.parse.outputs.devices }}
+        SUBTARGET: ${{ steps.parse.outputs.subtarget }}
+        CONFIG_FILE: ${{ inputs.config_file || 'configs/my.config' }}
+        BUILD_DATE: ${{ steps.zwrt.outputs.date }}
+        ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache
+          }}
+        ALL_KMODS: ${{ inputs.all_kmods || false }}
+      run: "set -e -o pipefail\n# 只写入有效配置行 + 显式禁用行：\n# make defconfig 会 include .config\
+        \ 当 Makefile 解析，CI 的 make/locale 组合\n# 会把中文注释里的字节误判为续行符，导致 \".config:N: ***\
+        \ missing separator\"。\n# 普通注释对编译无作用，过滤掉彻底规避该问题；但 OpenWrt 的\n# \"# CONFIG_xxx\
+        \ is not set\" 是有语义的禁用项，必须保留（否则没法关掉\n# 默认变体，例如 ip-tiny 与设备自带的 ip-full 冲突）。\n\
+        tr -d '\\r' < \"${CONFIG_FILE}\" \\\n  | grep -E '^[^#]|^# CONFIG_[A-Za-z0-9_-]+\
+        \ is not set$' \\\n  | grep -v '^[[:space:]]*$' > zwrt/.config\n# 与 VIKINGYFY/OpenWRT-CI\
+        \ 同理：启用多机型模式，同一 .config 里逐个勾选\n# CONFIG_TARGET_DEVICE_<target>_<sub>_DEVICE_<机型>=y，一次\
+        \ make 就会把所选全部机型的固件一起编出来\n# （旧写法 CONFIG_TARGET_<target>_<sub>_DEVICE_xxx 是单选\
+        \ choice，只能选一个，必须清掉）\n# master 分支把 zx279133 / zx279132 拆为两个独立 subtarget，这里按本次解析结果只保留一个。\n\
+        sed -i -e '/^CONFIG_TARGET_zte_zx279133=y$/d' \\\n       -e '/^CONFIG_TARGET_zte_zx279132=y$/d'\
+        \ \\\n       -e '/^CONFIG_TARGET_zte_zx279133_DEVICE_/d' \\\n       -e '/^CONFIG_TARGET_zte_zx279132_DEVICE_/d'\
+        \ \\\n       -e '/^CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_/d' \\\n     \
+        \  -e '/^CONFIG_TARGET_DEVICE_zte_zx279132_DEVICE_/d' \\\n       -e '/^CONFIG_TARGET_MULTI_PROFILE=/d'\
+        \ \\\n       -e '/^CONFIG_TARGET_PER_DEVICE_ROOTFS=/d' zwrt/.config\ngrep\
+        \ -q '^CONFIG_TARGET_zte=y$' zwrt/.config || echo \"CONFIG_TARGET_zte=y\"\
+        \ >> zwrt/.config\necho \"CONFIG_TARGET_zte_${SUBTARGET}=y\" >> zwrt/.config\n\
+        echo \"CONFIG_TARGET_MULTI_PROFILE=y\" >> zwrt/.config\n# 每机型独立 rootfs：各机型只带自己\
+        \ profile 的包（WiFi 驱动等），跟单独编译时一致\necho \"CONFIG_TARGET_PER_DEVICE_ROOTFS=y\"\
+        \ >> zwrt/.config\nfor d in ${DEVICES}; do\n  echo \"CONFIG_TARGET_DEVICE_zte_${SUBTARGET}_DEVICE_${d}=y\"\
+        \ >> zwrt/.config\ndone\necho \"--- 本次 subtarget：${SUBTARGET}；机型：${DEVICES}，有效配置\
+        \ $(wc -l < zwrt/.config) 行 ---\"\nif [ \"${ENABLE_CCACHE}\" = \"true\" ];\
+        \ then\n  printf 'CONFIG_DEVEL=y\\nCONFIG_CCACHE=y\\n' >> zwrt/.config\nfi\n\
+        if [ \"${ALL_KMODS}\" = \"true\" ]; then\n  echo \"CONFIG_ALL_KMODS=y\" >>\
+        \ zwrt/.config\nfi\ncd zwrt\nmake defconfig\ngrep -q \"^CONFIG_TARGET_zte_${SUBTARGET}=y\"\
+        \ .config \\\n  || { echo \"::error::subtarget ${SUBTARGET} 未生效\"; exit 1;\
+        \ }\ngrep -q \"CONFIG_TARGET_MULTI_PROFILE=y\" .config \\\n  || { echo \"\
+        ::error::多机型模式 CONFIG_TARGET_MULTI_PROFILE 未生效\"; exit 1; }\nfor d in ${DEVICES};\
+        \ do\n  grep -q \"CONFIG_TARGET_DEVICE_zte_${SUBTARGET}_DEVICE_${d}=y\" .config\
+        \ \\\n    || { echo \"::error::机型 ${d}（${SUBTARGET}）未生效，请检查机型名称与 subtarget\"\
+        ; exit 1; }\ndone\n# 打包前自检 iproute2 变体：ip-full 与 ip-tiny 都 PROVIDE 虚拟包 ip，\n\
+        # 两者同为 =y 时 apk 安装会报冲突（ip-full conflicts ip-tiny[ip=...]），\n# 导致 package/install\
+        \ 阶段构建失败。ZWRT 各机型 DEVICE_PACKAGES 默认\n# 用 ip-full，这里守住「只装 ip-full、禁掉 ip-tiny」。\n\
+        if grep -q '^CONFIG_PACKAGE_ip-tiny=y' .config || ! grep -q '^CONFIG_PACKAGE_ip-full=y'\
+        \ .config; then\n  echo \"::warning::检测到 ip-full/ip-tiny 变体冲突，强制改为只选中 ip-full\"\
+        \n  sed -i -e 's/^CONFIG_PACKAGE_ip-tiny=[ym]$/# CONFIG_PACKAGE_ip-tiny is\
+        \ not set/' \\\n         -e 's/^# CONFIG_PACKAGE_ip-full is not set$/CONFIG_PACKAGE_ip-full=y/'\
+        \ \\\n         -e 's/^CONFIG_PACKAGE_ip-full=[m]$/CONFIG_PACKAGE_ip-full=y/'\
+        \ .config\n  grep -q 'PACKAGE_ip-tiny' .config || echo '# CONFIG_PACKAGE_ip-tiny\
+        \ is not set' >> .config\n  grep -q 'PACKAGE_ip-full' .config || echo 'CONFIG_PACKAGE_ip-full=y'\
+        \ >> .config\n  # 重新收敛一次依赖（ip-full 已=y，wireguard-tools 等的 ip 依赖不会再拉回 ip-tiny）\n\
+        \  make defconfig\nfi\ngrep -q '^CONFIG_PACKAGE_ip-full=y' .config \\\n  ||\
+        \ { echo \"::error::ip-full 未选中，打包会缺 ip 工具\"; exit 1; }\nif grep -q '^CONFIG_PACKAGE_ip-tiny=y'\
+        \ .config; then\n  echo \"::error::ip-tiny 仍与 ip-full 同时选中，构建会失败，终止\"; exit\
+        \ 1\nfi\necho \"--- iproute2 变体 ---\"\ngrep -E 'PACKAGE_ip-(full|tiny)' .config\
+        \ | sed -n '1,4p'\n# 打包前自检防火墙实现：firewall(fw3) 与 firewall4 都 PROVIDE 虚拟包\n\
+        # uci-firewall 且互相 CONFLICTS，同时选中会让 apk 安装失败：\n#   firewall conflicts firewall4[uci-firewall=...]\n\
+        # luci-app-firewall 的 +uci-firewall 会默认解析到旧版 firewall，\n# 而各机型 DEVICE_PACKAGES\
+        \ 默认带 firewall4，这里守住「只装 firewall4」。\nif grep -q '^CONFIG_PACKAGE_firewall=y'\
+        \ .config || ! grep -q '^CONFIG_PACKAGE_firewall4=y' .config; then\n  echo\
+        \ \"::warning::检测到 firewall/firewall4 冲突，强制改为只选中 firewall4\"\n  sed -i -e\
+        \ 's/^CONFIG_PACKAGE_firewall=[ym]$/# CONFIG_PACKAGE_firewall is not set/'\
+        \ \\\n         -e 's/^# CONFIG_PACKAGE_firewall4 is not set$/CONFIG_PACKAGE_firewall4=y/'\
+        \ \\\n         -e 's/^CONFIG_PACKAGE_firewall4=[m]$/CONFIG_PACKAGE_firewall4=y/'\
+        \ .config\n  grep -q 'PACKAGE_firewall is not set' .config || echo '# CONFIG_PACKAGE_firewall\
+        \ is not set' >> .config\n  grep -q 'PACKAGE_firewall4' .config || echo 'CONFIG_PACKAGE_firewall4=y'\
+        \ >> .config\n  make defconfig\nfi\ngrep -q '^CONFIG_PACKAGE_firewall4=y'\
+        \ .config \\\n  || { echo \"::error::firewall4 未选中，机型默认包会再拉入旧版 firewall 冲突\"\
+        ; exit 1; }\nif grep -q '^CONFIG_PACKAGE_firewall=y' .config; then\n  echo\
+        \ \"::error::firewall 与 firewall4 同时选中，打包会冲突，终止\"; exit 1\nfi\necho \"---\
+        \ 防火墙实现 ---\"\ngrep -E 'PACKAGE_firewall(4)?=' .config | sed -n '1,4p'\necho\
+        \ \"--- 已生效的设备符号 ---\"\ngrep \"CONFIG_TARGET_DEVICE_zte_${SUBTARGET}_DEVICE_.*=y\"\
+        \ .config\n# 版本号须在 defconfig 之后追加（否则会被 Kconfig 丢弃）。\nprintf 'CONFIG_VERSION_NUMBER=\"\
+        25.12-v4.0-%s\"\\n' \"${BUILD_DATE}\" >> .config\ngrep -q '^CONFIG_VERSION_NUMBER=\"\
+        25.12-v4.0-'\"${BUILD_DATE}\"'\"' .config \\\n  || { echo \"::error::版本号写入\
+        \ .config 失败\"; exit 1; }\necho \"--- 固件版本号 ---\"\ngrep '^CONFIG_VERSION_NUMBER='\
+        \ .config\n"
+    - name: Download sources
+      working-directory: zwrt
+      run: 'make download -j8 || make -j1 download V=s
 
-      - name: Publish GitHub Releases
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DEVICES: ${{ steps.parse.outputs.devices }}
-          SUBTARGET: ${{ steps.parse.outputs.subtarget }}
-          SHA: ${{ steps.zwrt.outputs.sha }}
-          BUILD_DATE: ${{ steps.zwrt.outputs.date }}
-          DATE_DISPLAY: ${{ steps.zwrt.outputs.display }}
-          CONFIG_FILE: ${{ inputs.config_file || 'configs/my.config' }}
-          RUN_NUM: ${{ github.run_number }}
-        run: |
-          set -e
-          ROOT="${GITHUB_WORKSPACE}"
+        find dl -size -1024c -exec rm -f {} \;
 
-          # 按机型逐个发布 Release（每个 Release 只含该机型的固件，沿用原来的详细发布说明）
-          for DEVICE in ${DEVICES}; do
-            echo "==================== 发布 ${DEVICE} ===================="
-            RELDIR="${ROOT}/out-${DEVICE}"
-            rm -rf "${RELDIR}"
-            mkdir -p "${RELDIR}"
+        # 下载得到的源码包每次都会带当前 mtime，而 OpenWrt 把 dl 中的源码包作为
 
-            # 通用文件
-            for f in config.buildinfo feeds.buildinfo version.buildinfo profiles.json; do
-              [ -f "${ROOT}/release/${f}" ] && cp "${ROOT}/release/${f}" "${RELDIR}/"
-            done
-            for f in "${ROOT}"/release/zwrt-zte-"${SUBTARGET}"-rootfs*; do
-              [ -f "${f}" ] && cp "${f}" "${RELDIR}/"
-            done
-            # 本机型固件（文件名已带日期：-<device>-<date>-，不会与前缀机型混淆）
-            for f in "${ROOT}"/release/*-"${DEVICE}-${BUILD_DATE}"-*; do
-              [ -f "${f}" ] && cp "${f}" "${RELDIR}/"
-            done
-            # manifest：master 当前每个 subtarget 产出一份 zwrt-zte-<subtarget>.manifest；
-            # 依次兼容「带机型」「带 subtarget」「仅带机型」三种命名，保留实际上游前缀
-            M="${ROOT}/release/zwrt-zte-${SUBTARGET}-${DEVICE}.manifest"
-            MANIFEST_PREFIX="${SUBTARGET}"
-            if [ ! -f "${M}" ]; then
-              M="$(ls "${ROOT}"/release/zwrt-zte-"${SUBTARGET}"*.manifest "${ROOT}"/release/*-"${DEVICE}".manifest 2>/dev/null | head -n 1 || true)"
-              if [ -n "${M}" ]; then
-                MANIFEST_PREFIX="$(basename "${M}" | sed -n 's/^zwrt-zte-\(zx279[0-9]*\)-.*/\1/p')"
-              fi
-            fi
-            if [ -n "${M}" ]; then
-              cp "${M}" "${RELDIR}/zwrt-zte-${MANIFEST_PREFIX:-${SUBTARGET}}-${DEVICE}.manifest"
-            fi
-            ( cd "${RELDIR}" && sha256sum * > sha256sums )
+        # STAMP_PREPARED 的前置依赖；时间戳变新会导致已缓存的所有包被判定需要重编。
 
-            # 从 manifest 提取实际打进固件的软件包清单；先建空文件，避免个别机型
-            # 没有产出 manifest 时发布步骤 cat 失败。
-            PKG_FILE="${ROOT}/packages-${DEVICE}.txt"
-            : > "${PKG_FILE}"
-            MANIFEST_FILE="$(ls "${RELDIR}"/*.manifest 2>/dev/null | head -n 1 || true)"
-            if [ -n "${MANIFEST_FILE}" ]; then
-              # manifest 每行 "包名 - 版本"，按空白取第一列才是纯包名。
-              awk -F'[ \t]' 'NF && $1 != "" {print $1}' "${MANIFEST_FILE}" \
-                | sort -u > "${PKG_FILE}"
-              PKG_TOTAL="$(wc -l < "${PKG_FILE}" | tr -d ' ')"
-              PKG_LUCI="$(grep -E '^luci-app-' "${PKG_FILE}" | sed 's/^/- /' || true)"
-              PKG_LUCI_COUNT="$(grep -cE '^luci-app-' "${PKG_FILE}" || true)"
-            else
-              PKG_TOTAL=0
-              PKG_LUCI=""
-              PKG_LUCI_COUNT=0
-            fi
+        # 内容与哈希校验不变，仅把下载文件的 mtime 回拨到固定旧时间，消除跨 run 差异。
 
-            case "${DEVICE}" in
-              *-nowifi) WIFI_NOTE="NoWiFi 变体，本机型固件不含无线驱动" ;;
-              star_sg350h|star_sg651h|star_sg659hz|zte_f7005mv3|zte_f7005tv3|zte_f7015mv3|zte_f7015tv3|zte_f7015uv3b|zte_zxslc-sr1010|zte_zxslc-sr1010-max|zte_zxslc-sr7420|cmdc_hx5-9salite|cmdc_dcmg150|cmcc_fxm6000|skyworth_sk-d840l|skyworth_sk-d840n|skyworth_sk-d841n|skyworth_sk-d847n|skyworth_sk-d849l|skyworth_sk-d849n-cu|zte_g100l-cu|zte_g100p-17n3-256m|zte_g100s-17n3|zte_g1615-cmcc|zte_g7606v6|zte_g7611v2) WIFI_NOTE="本机型无无线模块，无 WiFi SSID / 密码" ;;
-              zte_g7615|zte_g7615a|zte_g7615v2|zte_g7615av5|zte_g7615tv2|zte_g100|zte_hx5_fm1pro|cmdc_hx5-fm1pro|zte_f7615mv3|zte_f7615mv30|zte_f7615tv3|zte_f7615uv3b) WIFI_NOTE="MT7916 Wi-Fi 6（mt76 驱动，随机型 profile 编入）：首次开机在 LuCI「网络 → 无线」设置 SSID / 密码" ;;
-              zte_g7715v5) WIFI_NOTE="Wi-Fi 7（ath12k / QCN9274）；本机型当前仅出 initramfs 镜像" ;;
-              *)           WIFI_NOTE="WiFi 以机型与实际配置为准（首次开机可在 LuCI 中设置）" ;;
-            esac
+        find dl -type f -exec touch -d ''2000-01-01 00:00:00 UTC'' {} +
 
-            NOTES="${ROOT}/release-notes-${DEVICE}.md"
-            cat > "${NOTES}" <<EOF
-          ## 固件信息
+        '
+    - name: Patch upstream build issues (zte-pon-tools)
+      working-directory: zwrt
+      run: "set -e\n# [本地 CI 补丁，非上游流程] master 当前把 zte_pon.h 安装到\n# $(STAGING_DIR)/usr/include/linux/zte_pon.h，但\
+        \ zte-pon-tools 的\n# Makefile 没有把 staging include 路径加进 TARGET_CPPFLAGS，干净构建\n\
+        # 会报 fatal error: linux/zte_pon.h: No such file or directory。\n# 这里只补一行 include\
+        \ 路径，不改其它编译参数；上游修复后可去掉。\nMF=package/zte/zte-pon-tools/Makefile\nif ! grep\
+        \ -q '^TARGET_CPPFLAGS += -I\\$(STAGING_DIR)/usr/include$' \"$MF\"; then\n\
+        \  sed -i '/^include \\$(INCLUDE_DIR)\\/package.mk$/a\\\n# [local build fix]\
+        \ find linux/zte_pon.h staged by kmod-nnp\\\nTARGET_CPPFLAGS += -I$(STAGING_DIR)/usr/include'\
+        \ \"$MF\"\nfi\ngrep -q '^TARGET_CPPFLAGS += -I\\$(STAGING_DIR)/usr/include$'\
+        \ \"$MF\"\necho \"--- zte-pon-tools 补丁后编译参数 ---\"\ngrep -n 'TARGET_CPPFLAGS'\
+        \ \"$MF\"\n"
+    - name: Build firmware
+      working-directory: zwrt
+      env:
+        ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache
+          }}
+      run: "if [ \"${ENABLE_CCACHE}\" = \"true\" ]; then\n  CCACHE_DIR=\"$PWD/.ccache\"\
+        \ ccache -z || true\nfi\n# 一条 make 编出所有已勾选机型的固件；保持与旧流程一致，按 CPU 核数并行（runner\
+        \ 为 4 核）。\n# 并行阶段失败时不要退回 -j1（会把剩余包从并行变成单线程全量重编）：\n# 先用 -j2 V=s 重试，同时把最近失败包的\
+        \ compile.txt 尾部打印出来，便于定位 glib2 等包的失败原因。\nJOBS=$(nproc)\necho \"[build] 并行度\
+        \ -j${JOBS}；失败后兜底 -j2 V=s 并打印最近失败包日志\"\ndump_failed_logs() {\n  echo \"::group::最近失败的包编译日志\"\
+        \n  find logs -name compile.txt -mmin -15 -print0 2>/dev/null \\\n    | xargs\
+        \ -0 -r -I{} sh -c 'echo \"--- {} ---\"; tail -n 80 \"{}\"' || true\n  echo\
+        \ \"::endgroup::\"\n}\nif ! make -j\"${JOBS}\"; then\n  echo \"::warning::并行构建失败，先打印失败包日志，再用\
+        \ -j2 V=s 重试\"\n  dump_failed_logs\n  make -j2 V=s || {\n    echo \"::error::编译失败，最近失败的包日志如下\"\
+        \n    dump_failed_logs\n    exit 1\n  }\nfi\nif [ \"${ENABLE_CCACHE}\" = \"\
+        true\" ]; then\n  echo \"===== ccache 命中率统计 =====\"\n  CCACHE_DIR=\"$PWD/.ccache\"\
+        \ ccache -s || true\nfi\n"
+    - name: Verify firmware version in rootfs
+      env:
+        BUILD_DATE: ${{ steps.zwrt.outputs.date }}
+        REV: ${{ steps.zwrt.outputs.rev }}
+      run: "FOUND=0\nwhile IFS= read -r REL; do\n  [ -n \"${REL}\" ] || continue\n\
+        \  FOUND=$((FOUND + 1))\n  echo \"--- ${REL} ---\"\n  cat \"${REL}\"\n  if\
+        \ ! grep -q \"25.12-v4.0-${BUILD_DATE}\" \"${REL}\"; then\n    echo \"::error::版本号没进固件，仍是默认值（检查\
+        \ CONFIG_VERSION_NUMBER 是否被丢弃）：${REL}\"\n    exit 1\n  fi\n  # fwupdate 靠\
+        \ DISTRIB_REVISION 比对版本，必须为 r<run号>-<sha>，否则永远检测不到更新\n  if ! grep -q \"DISTRIB_REVISION='${REV}'\"\
+        \ \"${REL}\"; then\n    echo \"::error::DISTRIB_REVISION 不是期望的 ${REV}（fwupdate\
+        \ 将无法检测更新）：${REL}\"\n    exit 1\n  fi\ndone < <(find zwrt/build_dir -maxdepth\
+        \ 10 -path \"*/root-*/etc/openwrt_release\" 2>/dev/null)\nif [ \"${FOUND}\"\
+        \ -eq 0 ]; then\n  echo \"::warning::没找到 rootfs 里的 /etc/openwrt_release，跳过版本号自检\"\
+        \nelse\n  echo \"版本号已写入（${FOUND} 份 rootfs）：ImmortalWrt 25.12-v4.0-${BUILD_DATE}\
+        \ / ${REV}\"\nfi\n"
+    - name: Trim rootfs staging & report cache sizes
+      if: success()
+      run: "# 镜像已经生成，cache 不需要保存旧 rootfs 目录；清掉可显著减小包缓存归档，\n# 下一轮由 Reset rootfs staging\
+        \ 再重建 rootfs，包本身仍从 .pkgdir 直接装入。\nrm -rf zwrt/build_dir/target-*/root-* \\\
+        \n       zwrt/build_dir/target-*/root.orig-* \\\n       zwrt/staging_dir/target-*/root-*\
+        \ 2>/dev/null || true\ndu -sh zwrt/build_dir/target-* zwrt/staging_dir/target-*\
+        \ \\\n       zwrt/build_dir/hostpkg zwrt/staging_dir/hostpkg \\\n       zwrt/build_dir/host\
+        \ zwrt/build_dir/toolchain-* \\\n       zwrt/staging_dir/host zwrt/staging_dir/toolchain-*\
+        \ 2>/dev/null || true\n"
+    - name: Save shared toolchain & host cache
+      id: save_base
+      if: success() && steps.base_cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: 'zwrt/build_dir/host
 
-          | 项目 | 内容 |
-          | --- | --- |
-          | 机型 | \`${DEVICE}\` |
-          | Subtarget | \`${SUBTARGET}\` |
-          | 固件版本 | \`ImmortalWrt 25.12-v4.0-${BUILD_DATE}\`（ZWRT master 分支，LuCI 系统信息里显示的就是这个版本号） |
-          | 源码 | \`fxfall/ZWRT@master\`（\`${SHA}\`） |
-          | 配置文件 | \`${CONFIG_FILE}\` |
-          | 编译日期 | ${DATE_DISPLAY} |
-          | 构建记录 | [Actions run #${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) |
+          zwrt/build_dir/toolchain-*
 
-          ## 默认登录信息
+          zwrt/staging_dir/host
 
-          | 项目 | 默认值 |
-          | --- | --- |
-          | 管理地址 | <http://192.168.1.1> （LAN 口直连电脑访问 LuCI） |
-          | 用户名 | \`root\` |
-          | 登录密码 | **空密码**（首次登录 LuCI 会要求设置新密码，请务必设置） |
-          | WiFi | ${WIFI_NOTE} |
+          zwrt/staging_dir/toolchain-*
 
-          > 若已改为光猫桥接模式或上级路由分配地址，实际管理 IP 以设备 DHCP 获取结果为准（可在上级路由 DHCP 列表中查）。
+          '
+        key: zwrt-base-${{ steps.zwrt.outputs.toolchain_sig }}
+    - name: Save package build cache
+      id: save_pkg
+      if: success()
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: 'zwrt/build_dir/target-*
 
-          ## 刷机说明
+          zwrt/build_dir/hostpkg
 
-          - \`*-squashfs-sysupgrade*.bin\`：常规刷机包（LuCI 系统升级 / sysupgrade）。文件名末尾的 \`-r<版本号>-<sha>\` 供 LuCI「固件更新」在线检测新版本用，不影响刷机
-          - \`*-initramfs.itb\` / \`*-initramfs-factory.bin\`：内存启动 / 工厂救砖镜像（如本次产出）
-          - 下载后请先核对 \`sha256sums\`，避免文件损坏
+          zwrt/staging_dir/target-*
 
-          ## NNP 自检
+          zwrt/staging_dir/hostpkg
 
-          本固件来自 ZWRT master 分支（Native NPU Programmable Microcode Offload）。刷机后可在 SSH 执行
-          \`nnp_direct_ft_selftest.sh\` 与 \`zwrt-ppu-selftest --all\` 核验各加速域状态（PASS / FAIL / SKIP）；提交 Issue 前请附上其输出。
-          EOF
-
-            # 附加插件说明以 manifest 真实包名为准；has_pkg 对虚拟包 miniupnpd 做别名映射。
-            has_pkg() {
-              local name="$1" real
-              case "$name" in
-                miniupnpd) real="miniupnpd-nftables miniupnpd-iptables" ;;
-                *)         real="$name" ;;
-              esac
-              for r in ${real}; do
-                grep -qx "$r" "${PKG_FILE}" 2>/dev/null && return 0
-              done
-              return 1
-            }
-            EXTRA_NOTE="${ROOT}/extra-plugins-${DEVICE}.md"
-            : > "${EXTRA_NOTE}"
-
-            {
-              if has_pkg luci-app-zte-sqm; then
-                echo "- **ZTE 硬件 SQM**（内置）：中兴平台硬件流控 QoS，LuCI「网络 → SQM/QoS」，硬件加速不占 CPU"
-              fi
-              if has_pkg luci-app-zte-iptv; then
-                echo "- **ZTE IPTV**（内置）：二层桥接 / 组播代理 / MSD 转单播，LuCI「服务 → ZTE IPTV」"
-              fi
-              if has_pkg luci-app-zmesh; then
-                echo "- **ZMesh**（内置）：硬件无关模块化 Wi-Fi Mesh 控制器，zmeshd（内置 easymesh/zte_oem 等协议）+ zmesh-ctl 自动带出，LuCI「服务 → ZMesh」"
-              elif has_pkg luci-app-zte-mesh; then
-                echo "- **ZTE Mesh**（旧版）：统一 Wi-Fi Mesh 控制器，zte-meshd 自动带出，LuCI「服务 → ZTE Mesh」"
-              fi
-              if has_pkg luci-app-zte-fttr; then
-                echo "- **ZTE FTTR**（选装）：FTTR 光链路管理，zte-fttrd 自动带出"
-              fi
-              if has_pkg luci-app-ttyd; then
-                echo "- **ttyd**（固定内置）：Web 终端，LuCI「服务 → 终端」，默认端口 7681"
-              fi
-              if has_pkg miniupnpd && has_pkg luci-app-upnp; then
-                echo "- **UPnP**（固定内置，miniupnpd + luci-app-upnp）：服务默认未启动，需在 LuCI「服务 → UPnP」手动开启"
-                echo "  > 注意：UPnP 会让内网设备自动向路由器申请端口映射，安全敏感环境建议不开或只对指定客户端开放"
-              fi
-              if has_pkg rtp2httpd && has_pkg luci-app-rtp2httpd; then
-                echo "- **rtp2httpd**（选装）：IPTV 组播转单播，LuCI「服务 → rtp2httpd」；页面含「播放器 & M3U」页签与「打开播放器页面」入口"
-              fi
-              if has_pkg ghboost && has_pkg luci-app-ghboost; then
-                echo "- **ghboost**（选装）：GitHub 访问优化，LuCI「服务 → 黑猫加速」查看各域名 IP/延迟、启停与日志"
-              fi
-              if has_pkg luci-theme-vantage; then
-                echo "- **Vantage 主题**（选装）：可在 LuCI「系统 → 语言和界面」把主题切成 Vantage"
-              fi
-              if has_pkg luci-app-vantage; then
-                echo "- **Vantage 仪表盘**（选装）：LuCI 首页概览（设备/上联/端口/站点状态）"
-              fi
-              if has_pkg luci-app-vantage-traffic; then
-                echo "- **Vantage 流量页**（选装附加页）：Vantage 主题内实时流量 / 上下行统计视图"
-              fi
-              if has_pkg luci-app-lumen; then
-                echo "- **Lumen 边缘网关**（选装）：LuCI「服务 → Lumen」，内置 DDNS / ACME 证书 / 反向代理 / 端口转发，复用系统 OpenSSL 与 nftables，不加额外端口"
-              fi
-              if has_pkg luci-app-fwupdate; then
-                echo "- **fwupdate**（内置）：固件更新前端，可在 LuCI 内检查并升级固件"
-              fi
-              if has_pkg luci-app-prism; then
-                echo "- **Prism**（选装）：轻量透明代理 + NPU TUN 直通控制器"
-              fi
-              if has_pkg luci-app-flowproxy; then
-                echo "- **FlowProxy**（选装）：流量分流界面"
-              fi
-              if has_pkg luci-app-lxc; then
-                echo "- **LXC 容器**（选装）：LuCI「服务 → LXC 容器」，需自备 rootfs 镜像，建议插 U 盘扩展存储"
-              fi
-              if has_pkg luci-theme-aerowrt; then
-                echo "- **AeroWrt 主题**（选装）：可在 LuCI「系统 → 语言和界面」切换"
-              fi
-            } >> "${EXTRA_NOTE}"
-
-            case "${DEVICE}" in
-              zte_g7615|zte_g7615v2|zte_g7615av5|zte_f7615mv3|zte_f7615mv30|zte_f7615tv3|zte_f7615uv3b|zte_g301|skyworth_sk-d849n-cm) echo "- **WiFi 驱动**：master 分支 mt76（kmod-mt7915e + kmod-mt7916-firmware + kmod-zte-nnp-wed + wpad-openssl + zte-wlan-caldata，随机型 profile 自动编入），开源方案" >> "${EXTRA_NOTE}" ;;
-              zte_g7715v5) echo "- **WiFi 驱动**：Wi-Fi 7（ath12k + ath12k-firmware-qcn9274 + wpad-openssl，随机型 profile 自动编入）" >> "${EXTRA_NOTE}"
-                echo "- **注意**：G7715V5 当前仅提供 initramfs 内存镜像，无 sysupgrade 刷机包" >> "${EXTRA_NOTE}" ;;
-              zte_g7716v6) echo "- **WiFi 驱动**：Wi-Fi 7（ath12k + ath12k-firmware-qcn9274 + wpad-openssl，随机型 profile 自动编入），开源方案" >> "${EXTRA_NOTE}" ;;
-            esac
-
-            if [ -s "${EXTRA_NOTE}" ]; then
-              {
-                echo ""
-                echo "## 本次编入的附加插件"
-                echo ""
-                cat "${EXTRA_NOTE}"
-              } >> "${NOTES}"
-            fi
-
-            {
-              echo ""
-              echo "## 预装插件与软件包"
-              echo ""
-              echo "本次固件共 ${PKG_TOTAL} 个软件包，其中 LuCI 插件 ${PKG_LUCI_COUNT} 个："
-              echo ""
-              if [ -n "${PKG_LUCI}" ]; then
-                echo "${PKG_LUCI}"
-              else
-                echo "- （无独立 luci-app 插件）"
-              fi
-              echo ""
-              echo "<details><summary>展开完整软件包清单（${PKG_TOTAL} 个）</summary>"
-              echo ""
-              echo '```'
-              cat "${PKG_FILE}"
-              echo '```'
-              echo ""
-              echo "</details>"
-            } >> "${NOTES}"
-
-            # TAG 带 run 号保证唯一：同一天同一源码 commit 重复编译也不会撞 tag。
-            # 注意：run 号只在 TAG（Release 标签名）里，不改资产名后缀的 ${REV}=r<run号>-<sha>，
-            # 也不改固件内 DISTRIB_REVISION —— fwupdate 在线更新只认后者，因此不受影响。
-            TAG="zwrt-${DEVICE}-${BUILD_DATE}-r${RUN_NUM}-${SHA}"
-            cd "${RELDIR}"
-            # 理论上带 run 号后不会重名；保留兜底以防手动 rerun 同一 run_number
-            # （原 softprops action 会自动覆盖，gh release create 遇到同名 tag 直接报错）
-            if gh release view "${TAG}" >/dev/null 2>&1; then
-              echo "::notice::检测到同名 Release ${TAG}，删除后重建"
-              gh release delete "${TAG}" --yes --cleanup-tag || true
-            fi
-            # release 删掉后 tag 可能仍残留，显式删一次远程 tag 兜底
-            git push origin --delete "refs/tags/${TAG}" >/dev/null 2>&1 || true
-
-            # 正常情况下把 tag 指向本次构建的 GITHUB_SHA。
-            # 但 GitHub 对 GITHUB_TOKEN 有限制：若构建期间默认分支又推送了新的 workflow 文件，
-            # 用旧提交作为 target_commitish 创建 Release 会返回 403 Resource not accessible by integration。
-            # 遇到这种情况时删除可能残留的 tag，回退为不指定 target（默认分支 HEAD）重试。
-            if ! gh release create "${TAG}" --target "${GITHUB_SHA}" \
-              --title "ZWRT ${DEVICE} 固件 ${DATE_DISPLAY}" \
-              --notes-file "${NOTES}" \
-              $(find . -maxdepth 1 -type f -printf '%f\n'); then
-              echo "::warning::带 --target ${GITHUB_SHA} 创建 Release 失败，回退到默认分支 HEAD 重试"
-              gh release delete "${TAG}" --yes --cleanup-tag >/dev/null 2>&1 || true
-              git push origin --delete "refs/tags/${TAG}" >/dev/null 2>&1 || true
-              gh release create "${TAG}" \
-                --title "ZWRT ${DEVICE} 固件 ${DATE_DISPLAY}" \
-                --notes-file "${NOTES}" \
-                $(find . -maxdepth 1 -type f -printf '%f\n')
-            fi
-            echo "::notice::已发布 ${TAG}"
-            cd "${ROOT}"
-          done
-
-      - name: Prune old ZWRT caches
-        # 只有本次包缓存已成功写入才清理旧缓存；发布失败也执行清理，避免旧归档堆积。
-        if: always() && steps.save_pkg.outcome == 'success'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SUBTARGET: ${{ steps.parse.outputs.subtarget }}
-          PKG_KEY: zwrt-pkg-${{ steps.parse.outputs.subtarget }}-${{ github.run_id }}-${{ github.run_attempt }}
-          BASE_KEY: zwrt-base-${{ steps.zwrt.outputs.toolchain_sig }}
-          RUN_STARTED_AT: ${{ github.run_started_at }}
-        run: |
-          # 安全清理规则：
-          # 1) 当前 run 的 key 永远保留；
-          # 2) 本次运行开始后由并发 job 写入的缓存也保留，避免 #38 清理 #39 刚保存的缓存；
-          # 3) 包缓存只删本 subtarget 的旧代，另一平台缓存不动；
-          # 4) 共享 base 缓存只在当前 BASE_KEY 已存在时清理旧签名；
-          # 5) 旧版 ccache/toolchain/kernel 前缀缓存（迁移前遗留）一并清理，释放配额。
-          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/caches?per_page=100" \
-            --jq '.actions_caches[] | [.id, .key, .created_at] | @tsv' > /tmp/zwrt-caches.tsv || exit 0
-          RUN_STARTED_TS=$(date -u -d "${RUN_STARTED_AT}" +%s)
-          if awk -F'\t' -v k="${BASE_KEY}" '$2 == k { found=1 } END { exit !found }' /tmp/zwrt-caches.tsv; then
-            HAS_BASE=1
-          else
-            HAS_BASE=0
-            echo "::warning::当前 base key 尚未写入，跳过旧工具链缓存清理: ${BASE_KEY}"
-          fi
-          if ! awk -F'\t' -v k="${PKG_KEY}" '$2 == k { found=1 } END { exit !found }' /tmp/zwrt-caches.tsv; then
-            echo "::warning::当前包缓存 key 不存在（可能保存失败），本次不清理任何旧缓存: ${PKG_KEY}"
-            exit 0
-          fi
-          while IFS=$'\t' read -r id key created; do
-            [ -n "${id}" ] || continue
-            [ -n "${key}" ] || continue
-            [ -n "${created}" ] || continue
-            created_ts=$(date -u -d "${created}" +%s 2>/dev/null || echo 0)
-            if [ "${created_ts}" -ge "${RUN_STARTED_TS}" ]; then
-              continue
-            fi
-            case "${key}" in
-              zwrt-pkg-${SUBTARGET}-*)
-                [ "${key}" = "${PKG_KEY}" ] && continue
-                echo "删除旧包缓存: ${key} (${id})"
-                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}" || true
-                ;;
-              zwrt-base-*)
-                [ "${key}" = "${BASE_KEY}" ] && continue
-                [ "${HAS_BASE}" = "1" ] || continue
-                echo "删除旧工具链缓存: ${key} (${id})"
-                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}" || true
-                ;;
-              zwrt-ccache-*|zwrt-kernel-*)
-                echo "删除旧版遗留缓存: ${key} (${id})"
-                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}" || true
-                ;;
-              zwrt-toolchain-nnp-*)
-                [ "${HAS_BASE}" = "1" ] || continue
-                echo "删除旧版遗留缓存: ${key} (${id})"
-                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}" || true
-                ;;
-            esac
-          done < /tmp/zwrt-caches.tsv
-          echo "[cache] 旧缓存清理完成（保留并发与当前 run 缓存）"
+          '
+        key: zwrt-pkg-${{ steps.parse.outputs.subtarget }}-${{ github.run_id }}-${{
+          github.run_attempt }}
+    - name: Collect artifacts
+      env:
+        ALL_KMODS: ${{ inputs.all_kmods || false }}
+        DEVICES: ${{ steps.parse.outputs.devices }}
+        SUBTARGET: ${{ steps.parse.outputs.subtarget }}
+        BUILD_DATE: ${{ steps.zwrt.outputs.date }}
+        REV: ${{ steps.zwrt.outputs.rev }}
+      run: "set -e\nmkdir -p release\nOUT=\"zwrt/bin/targets/zte/${SUBTARGET}\"\n\
+        # 长机型名排前面，避免 zte_zxslc-sr1010 把 zte_zxslc-sr1010-max 误认成自己\nSORTED=\"$(for\
+        \ d in ${DEVICES}; do echo \"${#d} ${d}\"; done | sort -rn | awk '{print $2}')\"\
+        \n# 在机型名后插入编译日期：...-star_sg350h-20261216-squashfs-sysupgrade.bin\nfor f in\
+        \ \"${OUT}\"/*; do\n  [ -f \"${f}\" ] || continue\n  base=\"$(basename \"\
+        ${f}\")\"\n  new=\"${base}\"\n  for d in ${SORTED}; do\n    # ZX279132 机型（如\
+        \ zte_g7615 / zte_g7615a / cmdc_dcmg150）的镜像前缀是\n    # zwrt-zte-zx279132-，ZX279133\
+        \ 机型是 zwrt-zte-zx279133-，两者都要匹配，\n    # 否则日期插不进去，Publish 阶段的 *-<device>-<date>-*\
+        \ 会漏掉固件。\n    for soc in zx279133 zx279132; do\n      pfx=\"zwrt-zte-${soc}-${d}\"\
+        \n      case \"${base}\" in\n        \"${pfx}-\"*) new=\"${pfx}-${BUILD_DATE}-${base#\"\
+        ${pfx}-\"}\"; break 2 ;;\n        \"${pfx}.\"*) break 2 ;;\n      esac\n \
+        \   done\n  done\n  # fwupdate 只认以 -r<数字>-<sha>.bin 结尾的资产（见 fwupdate.uc 的\
+        \ release_image 正则）。\n  # 给刷机包加版本号后缀，LuCI「固件更新」才能读到版本并提示升级。\n  case \"${new}\"\
+        \ in\n    *-squashfs-sysupgrade.bin) new=\"${new%.bin}-${REV}.bin\" ;;\n \
+        \ esac\n  cp -v \"${f}\" \"release/${new}\"\ndone\nif [ \"${ALL_KMODS}\" =\
+        \ \"true\" ] && [ -d \"${OUT}/packages\" ]; then\n  tar -C \"${OUT}\" -cf\
+        \ - packages | zstd -T0 -9 -o release/zwrt-kmods-packages.tar.zst\nfi\necho\
+        \ \"=== 本次全部产物 ===\"\nls -lh release/\n"
+    - name: Publish GitHub Releases
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        DEVICES: ${{ steps.parse.outputs.devices }}
+        SUBTARGET: ${{ steps.parse.outputs.subtarget }}
+        SHA: ${{ steps.zwrt.outputs.sha }}
+        BUILD_DATE: ${{ steps.zwrt.outputs.date }}
+        DATE_DISPLAY: ${{ steps.zwrt.outputs.display }}
+        CONFIG_FILE: ${{ inputs.config_file || 'configs/my.config' }}
+        RUN_NUM: ${{ github.run_number }}
+      run: "set -e\nROOT=\"${GITHUB_WORKSPACE}\"\n\n# 按机型逐个发布 Release（每个 Release 只含该机型的固件，沿用原来的详细发布说明）\n\
+        for DEVICE in ${DEVICES}; do\n  echo \"==================== 发布 ${DEVICE} ====================\"\
+        \n  RELDIR=\"${ROOT}/out-${DEVICE}\"\n  rm -rf \"${RELDIR}\"\n  mkdir -p \"\
+        ${RELDIR}\"\n\n  # 通用文件\n  for f in config.buildinfo feeds.buildinfo version.buildinfo\
+        \ profiles.json; do\n    [ -f \"${ROOT}/release/${f}\" ] && cp \"${ROOT}/release/${f}\"\
+        \ \"${RELDIR}/\"\n  done\n  for f in \"${ROOT}\"/release/zwrt-zte-\"${SUBTARGET}\"\
+        -rootfs*; do\n    [ -f \"${f}\" ] && cp \"${f}\" \"${RELDIR}/\"\n  done\n\
+        \  # 本机型固件（文件名已带日期：-<device>-<date>-，不会与前缀机型混淆）\n  for f in \"${ROOT}\"/release/*-\"\
+        ${DEVICE}-${BUILD_DATE}\"-*; do\n    [ -f \"${f}\" ] && cp \"${f}\" \"${RELDIR}/\"\
+        \n  done\n  # manifest：master 当前每个 subtarget 产出一份 zwrt-zte-<subtarget>.manifest；\n\
+        \  # 依次兼容「带机型」「带 subtarget」「仅带机型」三种命名，保留实际上游前缀\n  M=\"${ROOT}/release/zwrt-zte-${SUBTARGET}-${DEVICE}.manifest\"\
+        \n  MANIFEST_PREFIX=\"${SUBTARGET}\"\n  if [ ! -f \"${M}\" ]; then\n    M=\"\
+        $(ls \"${ROOT}\"/release/zwrt-zte-\"${SUBTARGET}\"*.manifest \"${ROOT}\"/release/*-\"\
+        ${DEVICE}\".manifest 2>/dev/null | head -n 1 || true)\"\n    if [ -n \"${M}\"\
+        \ ]; then\n      MANIFEST_PREFIX=\"$(basename \"${M}\" | sed -n 's/^zwrt-zte-\\\
+        (zx279[0-9]*\\)-.*/\\1/p')\"\n    fi\n  fi\n  if [ -n \"${M}\" ]; then\n \
+        \   cp \"${M}\" \"${RELDIR}/zwrt-zte-${MANIFEST_PREFIX:-${SUBTARGET}}-${DEVICE}.manifest\"\
+        \n  fi\n  ( cd \"${RELDIR}\" && sha256sum * > sha256sums )\n\n  # 从 manifest\
+        \ 提取实际打进固件的软件包清单；先建空文件，避免个别机型\n  # 没有产出 manifest 时发布步骤 cat 失败。\n  PKG_FILE=\"\
+        ${ROOT}/packages-${DEVICE}.txt\"\n  : > \"${PKG_FILE}\"\n  MANIFEST_FILE=\"\
+        $(ls \"${RELDIR}\"/*.manifest 2>/dev/null | head -n 1 || true)\"\n  if [ -n\
+        \ \"${MANIFEST_FILE}\" ]; then\n    # manifest 每行 \"包名 - 版本\"，按空白取第一列才是纯包名。\n\
+        \    awk -F'[ \\t]' 'NF && $1 != \"\" {print $1}' \"${MANIFEST_FILE}\" \\\n\
+        \      | sort -u > \"${PKG_FILE}\"\n    PKG_TOTAL=\"$(wc -l < \"${PKG_FILE}\"\
+        \ | tr -d ' ')\"\n    PKG_LUCI=\"$(grep -E '^luci-app-' \"${PKG_FILE}\" |\
+        \ sed 's/^/- /' || true)\"\n    PKG_LUCI_COUNT=\"$(grep -cE '^luci-app-' \"\
+        ${PKG_FILE}\" || true)\"\n  else\n    PKG_TOTAL=0\n    PKG_LUCI=\"\"\n   \
+        \ PKG_LUCI_COUNT=0\n  fi\n\n  case \"${DEVICE}\" in\n    *-nowifi) WIFI_NOTE=\"\
+        NoWiFi 变体，本机型固件不含无线驱动\" ;;\n    star_sg350h|star_sg651h|star_sg659hz|zte_f7005mv3|zte_f7005tv3|zte_f7015mv3|zte_f7015tv3|zte_f7015uv3b|zte_zxslc-sr1010|zte_zxslc-sr1010-max|zte_zxslc-sr7420|cmdc_hx5-9salite|cmdc_dcmg150|cmcc_fxm6000|skyworth_sk-d840l|skyworth_sk-d840n|skyworth_sk-d841n|skyworth_sk-d847n|skyworth_sk-d849l|skyworth_sk-d849n-cu|zte_g100l-cu|zte_g100p-17n3-256m|zte_g100s-17n3|zte_g1615-cmcc|zte_g7606v6|zte_g7611v2)\
+        \ WIFI_NOTE=\"本机型无无线模块，无 WiFi SSID / 密码\" ;;\n    zte_g7615|zte_g7615a|zte_g7615v2|zte_g7615av5|zte_g7615tv2|zte_g100|zte_hx5_fm1pro|cmdc_hx5-fm1pro|zte_f7615mv3|zte_f7615mv30|zte_f7615tv3|zte_f7615uv3b)\
+        \ WIFI_NOTE=\"MT7916 Wi-Fi 6（mt76 驱动，随机型 profile 编入）：首次开机在 LuCI「网络 → 无线」设置\
+        \ SSID / 密码\" ;;\n    zte_g7715v5) WIFI_NOTE=\"Wi-Fi 7（ath12k / QCN9274）；本机型当前仅出\
+        \ initramfs 镜像\" ;;\n    *)           WIFI_NOTE=\"WiFi 以机型与实际配置为准（首次开机可在 LuCI\
+        \ 中设置）\" ;;\n  esac\n\n  NOTES=\"${ROOT}/release-notes-${DEVICE}.md\"\n  cat\
+        \ > \"${NOTES}\" <<EOF\n## 固件信息\n\n| 项目 | 内容 |\n| --- | --- |\n| 机型 | \\`${DEVICE}\\\
+        ` |\n| Subtarget | \\`${SUBTARGET}\\` |\n| 固件版本 | \\`ImmortalWrt 25.12-v4.0-${BUILD_DATE}\\\
+        `（ZWRT master 分支，LuCI 系统信息里显示的就是这个版本号） |\n| 源码 | \\`fxfall/ZWRT@master\\`（\\\
+        `${SHA}\\`） |\n| 配置文件 | \\`${CONFIG_FILE}\\` |\n| 编译日期 | ${DATE_DISPLAY} |\n\
+        | 构建记录 | [Actions run #${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})\
+        \ |\n\n## 默认登录信息\n\n| 项目 | 默认值 |\n| --- | --- |\n| 管理地址 | <http://192.168.1.1>\
+        \ （LAN 口直连电脑访问 LuCI） |\n| 用户名 | \\`root\\` |\n| 登录密码 | **空密码**（首次登录 LuCI 会要求设置新密码，请务必设置）\
+        \ |\n| WiFi | ${WIFI_NOTE} |\n\n> 若已改为光猫桥接模式或上级路由分配地址，实际管理 IP 以设备 DHCP 获取结果为准（可在上级路由\
+        \ DHCP 列表中查）。\n\n## 刷机说明\n\n- \\`*-squashfs-sysupgrade*.bin\\`：常规刷机包（LuCI\
+        \ 系统升级 / sysupgrade）。文件名末尾的 \\`-r<版本号>-<sha>\\` 供 LuCI「固件更新」在线检测新版本用，不影响刷机\n\
+        - \\`*-initramfs.itb\\` / \\`*-initramfs-factory.bin\\`：内存启动 / 工厂救砖镜像（如本次产出）\n\
+        - 下载后请先核对 \\`sha256sums\\`，避免文件损坏\n\n## NNP 自检\n\n本固件来自 ZWRT master 分支（Native\
+        \ NPU Programmable Microcode Offload）。刷机后可在 SSH 执行\n\\`nnp_direct_ft_selftest.sh\\\
+        ` 与 \\`zwrt-ppu-selftest --all\\` 核验各加速域状态（PASS / FAIL / SKIP）；提交 Issue 前请附上其输出。\n\
+        EOF\n\n  # 附加插件说明以 manifest 真实包名为准；has_pkg 对虚拟包 miniupnpd 做别名映射。\n  has_pkg()\
+        \ {\n    local name=\"$1\" real\n    case \"$name\" in\n      miniupnpd) real=\"\
+        miniupnpd-nftables miniupnpd-iptables\" ;;\n      *)         real=\"$name\"\
+        \ ;;\n    esac\n    for r in ${real}; do\n      grep -qx \"$r\" \"${PKG_FILE}\"\
+        \ 2>/dev/null && return 0\n    done\n    return 1\n  }\n  EXTRA_NOTE=\"${ROOT}/extra-plugins-${DEVICE}.md\"\
+        \n  : > \"${EXTRA_NOTE}\"\n\n  {\n    if has_pkg luci-app-zte-sqm; then\n\
+        \      echo \"- **ZTE 硬件 SQM**（内置）：中兴平台硬件流控 QoS，LuCI「网络 → SQM/QoS」，硬件加速不占\
+        \ CPU\"\n    fi\n    if has_pkg luci-app-zte-iptv; then\n      echo \"- **ZTE\
+        \ IPTV**（内置）：二层桥接 / 组播代理 / MSD 转单播，LuCI「服务 → ZTE IPTV」\"\n    fi\n    if has_pkg\
+        \ luci-app-zmesh; then\n      echo \"- **ZMesh**（内置）：硬件无关模块化 Wi-Fi Mesh 控制器，zmeshd（内置\
+        \ easymesh/zte_oem 等协议）+ zmesh-ctl 自动带出，LuCI「服务 → ZMesh」\"\n    elif has_pkg\
+        \ luci-app-zte-mesh; then\n      echo \"- **ZTE Mesh**（旧版）：统一 Wi-Fi Mesh 控制器，zte-meshd\
+        \ 自动带出，LuCI「服务 → ZTE Mesh」\"\n    fi\n    if has_pkg luci-app-zte-fttr; then\n\
+        \      echo \"- **ZTE FTTR**（选装）：FTTR 光链路管理，zte-fttrd 自动带出\"\n    fi\n   \
+        \ if has_pkg luci-app-ttyd; then\n      echo \"- **ttyd**（固定内置）：Web 终端，LuCI「服务\
+        \ → 终端」，默认端口 7681\"\n    fi\n    if has_pkg miniupnpd && has_pkg luci-app-upnp;\
+        \ then\n      echo \"- **UPnP**（固定内置，miniupnpd + luci-app-upnp）：服务默认未启动，需在\
+        \ LuCI「服务 → UPnP」手动开启\"\n      echo \"  > 注意：UPnP 会让内网设备自动向路由器申请端口映射，安全敏感环境建议不开或只对指定客户端开放\"\
+        \n    fi\n    if has_pkg rtp2httpd && has_pkg luci-app-rtp2httpd; then\n \
+        \     echo \"- **rtp2httpd**（选装）：IPTV 组播转单播，LuCI「服务 → rtp2httpd」；页面含「播放器 &\
+        \ M3U」页签与「打开播放器页面」入口\"\n    fi\n    if has_pkg ghboost && has_pkg luci-app-ghboost;\
+        \ then\n      echo \"- **ghboost**（选装）：GitHub 访问优化，LuCI「服务 → 黑猫加速」查看各域名 IP/延迟、启停与日志\"\
+        \n    fi\n    if has_pkg luci-theme-vantage; then\n      echo \"- **Vantage\
+        \ 主题**（选装）：可在 LuCI「系统 → 语言和界面」把主题切成 Vantage\"\n    fi\n    if has_pkg luci-app-vantage;\
+        \ then\n      echo \"- **Vantage 仪表盘**（选装）：LuCI 首页概览（设备/上联/端口/站点状态）\"\n  \
+        \  fi\n    if has_pkg luci-app-vantage-traffic; then\n      echo \"- **Vantage\
+        \ 流量页**（选装附加页）：Vantage 主题内实时流量 / 上下行统计视图\"\n    fi\n    if has_pkg luci-app-lumen;\
+        \ then\n      echo \"- **Lumen 边缘网关**（选装）：LuCI「服务 → Lumen」，内置 DDNS / ACME\
+        \ 证书 / 反向代理 / 端口转发，复用系统 OpenSSL 与 nftables，不加额外端口\"\n    fi\n    if has_pkg\
+        \ luci-app-fwupdate; then\n      echo \"- **fwupdate**（内置）：固件更新前端，可在 LuCI\
+        \ 内检查并升级固件\"\n    fi\n    if has_pkg luci-app-prism; then\n      echo \"-\
+        \ **Prism**（选装）：轻量透明代理 + NPU TUN 直通控制器\"\n    fi\n    if has_pkg luci-app-flowproxy;\
+        \ then\n      echo \"- **FlowProxy**（选装）：流量分流界面\"\n    fi\n    if has_pkg\
+        \ luci-app-lxc; then\n      echo \"- **LXC 容器**（选装）：LuCI「服务 → LXC 容器」，需自备\
+        \ rootfs 镜像，建议插 U 盘扩展存储\"\n    fi\n    if has_pkg luci-theme-aerowrt; then\n\
+        \      echo \"- **AeroWrt 主题**（选装）：可在 LuCI「系统 → 语言和界面」切换\"\n    fi\n  } >>\
+        \ \"${EXTRA_NOTE}\"\n\n  case \"${DEVICE}\" in\n    zte_g7615|zte_g7615v2|zte_g7615av5|zte_f7615mv3|zte_f7615mv30|zte_f7615tv3|zte_f7615uv3b|zte_g301|skyworth_sk-d849n-cm)\
+        \ echo \"- **WiFi 驱动**：master 分支 mt76（kmod-mt7915e + kmod-mt7916-firmware\
+        \ + kmod-zte-nnp-wed + wpad-openssl + zte-wlan-caldata，随机型 profile 自动编入），开源方案\"\
+        \ >> \"${EXTRA_NOTE}\" ;;\n    zte_g7715v5) echo \"- **WiFi 驱动**：Wi-Fi 7（ath12k\
+        \ + ath12k-firmware-qcn9274 + wpad-openssl，随机型 profile 自动编入）\" >> \"${EXTRA_NOTE}\"\
+        \n      echo \"- **注意**：G7715V5 当前仅提供 initramfs 内存镜像，无 sysupgrade 刷机包\" >>\
+        \ \"${EXTRA_NOTE}\" ;;\n    zte_g7716v6) echo \"- **WiFi 驱动**：Wi-Fi 7（ath12k\
+        \ + ath12k-firmware-qcn9274 + wpad-openssl，随机型 profile 自动编入），开源方案\" >> \"\
+        ${EXTRA_NOTE}\" ;;\n  esac\n\n  if [ -s \"${EXTRA_NOTE}\" ]; then\n    {\n\
+        \      echo \"\"\n      echo \"## 本次编入的附加插件\"\n      echo \"\"\n      cat\
+        \ \"${EXTRA_NOTE}\"\n    } >> \"${NOTES}\"\n  fi\n\n  {\n    echo \"\"\n \
+        \   echo \"## 预装插件与软件包\"\n    echo \"\"\n    echo \"本次固件共 ${PKG_TOTAL} 个软件包，其中\
+        \ LuCI 插件 ${PKG_LUCI_COUNT} 个：\"\n    echo \"\"\n    if [ -n \"${PKG_LUCI}\"\
+        \ ]; then\n      echo \"${PKG_LUCI}\"\n    else\n      echo \"- （无独立 luci-app\
+        \ 插件）\"\n    fi\n    echo \"\"\n    echo \"<details><summary>展开完整软件包清单（${PKG_TOTAL}\
+        \ 个）</summary>\"\n    echo \"\"\n    echo '```'\n    cat \"${PKG_FILE}\"\n\
+        \    echo '```'\n    echo \"\"\n    echo \"</details>\"\n  } >> \"${NOTES}\"\
+        \n\n  # TAG 带 run 号保证唯一：同一天同一源码 commit 重复编译也不会撞 tag。\n  # 注意：run 号只在 TAG（Release\
+        \ 标签名）里，不改资产名后缀的 ${REV}=r<run号>-<sha>，\n  # 也不改固件内 DISTRIB_REVISION —— fwupdate\
+        \ 在线更新只认后者，因此不受影响。\n  TAG=\"zwrt-${DEVICE}-${BUILD_DATE}-r${RUN_NUM}-${SHA}\"\
+        \n  cd \"${RELDIR}\"\n  # 理论上带 run 号后不会重名；保留兜底以防手动 rerun 同一 run_number\n \
+        \ # （原 softprops action 会自动覆盖，gh release create 遇到同名 tag 直接报错）\n  if gh release\
+        \ view \"${TAG}\" >/dev/null 2>&1; then\n    echo \"::notice::检测到同名 Release\
+        \ ${TAG}，删除后重建\"\n    gh release delete \"${TAG}\" --yes --cleanup-tag ||\
+        \ true\n  fi\n  # release 删掉后 tag 可能仍残留，显式删一次远程 tag 兜底\n  git push origin\
+        \ --delete \"refs/tags/${TAG}\" >/dev/null 2>&1 || true\n\n  # 正常情况下把 tag\
+        \ 指向本次构建的 GITHUB_SHA。\n  # 但 GitHub 对 GITHUB_TOKEN 有限制：若构建期间默认分支又推送了新的 workflow\
+        \ 文件，\n  # 用旧提交作为 target_commitish 创建 Release 会返回 403 Resource not accessible\
+        \ by integration。\n  # 遇到这种情况时删除可能残留的 tag，回退为不指定 target（默认分支 HEAD）重试。\n  if\
+        \ ! gh release create \"${TAG}\" --target \"${GITHUB_SHA}\" \\\n    --title\
+        \ \"ZWRT ${DEVICE} 固件 ${DATE_DISPLAY}\" \\\n    --notes-file \"${NOTES}\"\
+        \ \\\n    $(find . -maxdepth 1 -type f -printf '%f\\n'); then\n    echo \"\
+        ::warning::带 --target ${GITHUB_SHA} 创建 Release 失败，回退到默认分支 HEAD 重试\"\n    gh\
+        \ release delete \"${TAG}\" --yes --cleanup-tag >/dev/null 2>&1 || true\n\
+        \    git push origin --delete \"refs/tags/${TAG}\" >/dev/null 2>&1 || true\n\
+        \    gh release create \"${TAG}\" \\\n      --title \"ZWRT ${DEVICE} 固件 ${DATE_DISPLAY}\"\
+        \ \\\n      --notes-file \"${NOTES}\" \\\n      $(find . -maxdepth 1 -type\
+        \ f -printf '%f\\n')\n  fi\n  echo \"::notice::已发布 ${TAG}\"\n  cd \"${ROOT}\"\
+        \ndone\n"
+    - name: Prune old ZWRT caches
+      if: always() && steps.save_pkg.outcome == 'success'
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        SUBTARGET: ${{ steps.parse.outputs.subtarget }}
+        PKG_KEY: zwrt-pkg-${{ steps.parse.outputs.subtarget }}-${{ github.run_id }}-${{
+          github.run_attempt }}
+        BASE_KEY: zwrt-base-${{ steps.zwrt.outputs.toolchain_sig }}
+        RUN_STARTED_AT: ${{ github.run_started_at }}
+      run: "# 安全清理规则：\n# 1) 当前 run 的 key 永远保留；\n# 2) 本次运行开始后由并发 job 写入的缓存也保留，避免 #38\
+        \ 清理 #39 刚保存的缓存；\n# 3) 包缓存只删本 subtarget 的旧代，另一平台缓存不动；\n# 4) 共享 base 缓存只在当前\
+        \ BASE_KEY 已存在时清理旧签名；\n# 5) 旧版 ccache/toolchain/kernel 前缀缓存（迁移前遗留）一并清理，释放配额。\n\
+        gh api --paginate \"repos/${GITHUB_REPOSITORY}/actions/caches?per_page=100\"\
+        \ \\\n  --jq '.actions_caches[] | [.id, .key, .created_at] | @tsv' > /tmp/zwrt-caches.tsv\
+        \ || exit 0\nRUN_STARTED_TS=$(date -u -d \"${RUN_STARTED_AT}\" +%s)\nif awk\
+        \ -F'\\t' -v k=\"${BASE_KEY}\" '$2 == k { found=1 } END { exit !found }' /tmp/zwrt-caches.tsv;\
+        \ then\n  HAS_BASE=1\nelse\n  HAS_BASE=0\n  echo \"::warning::当前 base key\
+        \ 尚未写入，跳过旧工具链缓存清理: ${BASE_KEY}\"\nfi\nif ! awk -F'\\t' -v k=\"${PKG_KEY}\"\
+        \ '$2 == k { found=1 } END { exit !found }' /tmp/zwrt-caches.tsv; then\n \
+        \ echo \"::warning::当前包缓存 key 不存在（可能保存失败），本次不清理任何旧缓存: ${PKG_KEY}\"\n  exit\
+        \ 0\nfi\nwhile IFS=$'\\t' read -r id key created; do\n  [ -n \"${id}\" ] ||\
+        \ continue\n  [ -n \"${key}\" ] || continue\n  [ -n \"${created}\" ] || continue\n\
+        \  created_ts=$(date -u -d \"${created}\" +%s 2>/dev/null || echo 0)\n  if\
+        \ [ \"${created_ts}\" -ge \"${RUN_STARTED_TS}\" ]; then\n    continue\n  fi\n\
+        \  case \"${key}\" in\n    zwrt-pkg-${SUBTARGET}-*)\n      [ \"${key}\" =\
+        \ \"${PKG_KEY}\" ] && continue\n      echo \"删除旧包缓存: ${key} (${id})\"\n  \
+        \    gh api -X DELETE \"repos/${GITHUB_REPOSITORY}/actions/caches/${id}\"\
+        \ || true\n      ;;\n    zwrt-base-*)\n      [ \"${key}\" = \"${BASE_KEY}\"\
+        \ ] && continue\n      [ \"${HAS_BASE}\" = \"1\" ] || continue\n      echo\
+        \ \"删除旧工具链缓存: ${key} (${id})\"\n      gh api -X DELETE \"repos/${GITHUB_REPOSITORY}/actions/caches/${id}\"\
+        \ || true\n      ;;\n    zwrt-ccache-*|zwrt-kernel-*)\n      echo \"删除旧版遗留缓存:\
+        \ ${key} (${id})\"\n      gh api -X DELETE \"repos/${GITHUB_REPOSITORY}/actions/caches/${id}\"\
+        \ || true\n      ;;\n    zwrt-toolchain-nnp-*)\n      [ \"${HAS_BASE}\" =\
+        \ \"1\" ] || continue\n      echo \"删除旧版遗留缓存: ${key} (${id})\"\n      gh api\
+        \ -X DELETE \"repos/${GITHUB_REPOSITORY}/actions/caches/${id}\" || true\n\
+        \      ;;\n  esac\ndone < /tmp/zwrt-caches.tsv\necho \"[cache] 旧缓存清理完成（保留并发与当前\
+        \ run 缓存）\"\n"
