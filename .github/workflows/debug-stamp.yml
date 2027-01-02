@@ -1,4 +1,4 @@
-name: Inspect r48 cache (temporary)
+name: Inspect r48 cache packages (temporary)
 on:
   workflow_dispatch:
 permissions:
@@ -17,15 +17,22 @@ jobs:
             zwrt/staging_dir/target-*
             zwrt/staging_dir/hostpkg
           key: zwrt-pkg-zx279132-53239125573-1
-      - name: Inspect
+      - name: Inspect packages
         working-directory: zwrt
         run: |
-          for d in build_dir/target-*/zlib-1.3.2 build_dir/target-*/lua-5.1.5; do
-            echo "--- $d ---"
-            stat -c '%y %n' "$d/.built" "$d"/.configured_* "$d"/.prepared_* 2>/dev/null || true
-            echo "newer than .built (rdep filter applied):"
+          for d in build_dir/target-*/musl-fts-* build_dir/target-*/default-settings-* build_dir/hostpkg/go-* build_dir/hostpkg/golang-* build_dir/target-*/python3-* build_dir/target-*/ghboost-* build_dir/target-*/dbus-*; do
+            [ -d "$d" ] || continue
+            [ -e "$d/.built" ] || continue
+            echo "=== $d ==="
+            stat -c '%y %n' "$d/.built" "$d"/.configured_* 2>/dev/null || true
+            echo "-- newer with PATCHED filter (excluding apk/ipkg/pkgdir/dep/check) --"
             find "$d" -type f -newer "$d/.built" \
               -not -path '*/.pkgdir*' -not -path '*/ipkg*' -not -path '*/.dep_*' \
               -not -path '*/apk-*' -not -path '*/.svn*' -not -path '*/CVS*' \
-              -not -path '*/.*_check' -printf '%TY-%Tm-%Td %TH:%TM:%TS %p\n' 2>/dev/null | sort | tail -30
+              -not -path '*/.*_check' -printf '%TY-%Tm-%Td %TH:%TM:%TS %p\n' 2>/dev/null | sort | tail -20
+            echo "-- newer WITHOUT apk exclusion --"
+            find "$d" -type f -newer "$d/.built" \
+              -not -path '*/.pkgdir*' -not -path '*/ipkg*' -not -path '*/.dep_*' \
+              -not -path '*/.svn*' -not -path '*/CVS*' \
+              -not -path '*/.*_check' -printf '%TY-%Tm-%Td %TH:%TM:%TS %p\n' 2>/dev/null | sort | tail -10
           done
