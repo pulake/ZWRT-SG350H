@@ -413,6 +413,32 @@ jobs:
           print(f"[cache] feed 源码 mtime 归一化完成，共 {total} 个文件")
           PY_FEED_MTIME
 
+      - name: Patch upstream build issues (drop prplmesh defaults)
+        working-directory: zwrt
+        run: |
+          set -e
+          # [本地定制，非上游默认流程] 本固件不使用 prplMesh。
+          # 上游 ZTE 机型 profile 通过 ZTE_WIFI_MESH_PACKAGES 把 prplmesh + prplmesh-helper
+          # 默认强选进 G7615 等多机型 rootfs（Kconfig 会将其恢复为 m，无法只在 .config 关闭）。
+          # 这里清空该变量，只移除这两个包；zmesh 主控/agent 体系不受影响，
+          # 子节点所需的 agent 仍由 zmesh-agent 提供。
+          MF=target/linux/zte/image/Makefile
+          python3 - "$MF" <<'PY_DROP_PRPLMESH'
+          import re, sys
+          path = sys.argv[1]
+          src = open(path).read()
+          patched = re.sub(r'^ZTE_WIFI_MESH_PACKAGES := \\\n(?:\t.*\n)+', '', src, flags=re.M)
+          if patched != src:
+              open(path, 'w').write(patched)
+              print("[patch] 已移除 ZTE_WIFI_MESH_PACKAGES（prplmesh / prplmesh-helper）")
+          else:
+              print("[patch] ZTE_WIFI_MESH_PACKAGES 已不存在，跳过")
+          PY_DROP_PRPLMESH
+          if grep -q '^ZTE_WIFI_MESH_PACKAGES' "$MF"; then
+            echo "::error::未能移除 ZTE_WIFI_MESH_PACKAGES"
+            exit 1
+          fi
+
       - name: Apply .config
         env:
           DEVICES: ${{ steps.parse.outputs.devices }}
