@@ -1,39 +1,92 @@
-name: Compare r47 r48 cache stamps (temporary)
-on:
-  workflow_dispatch:
+name: Debug prepared check (temporary)
+'on':
+  workflow_dispatch: {}
 permissions:
   contents: read
 jobs:
   inspect:
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        key:
-          - zwrt-pkg-zx279132-53229344684-1
-          - zwrt-pkg-zx279132-53239125573-1
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - name: Restore cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            zwrt/build_dir/target-*
-            zwrt/build_dir/hostpkg
-            zwrt/staging_dir/target-*
-            zwrt/staging_dir/hostpkg
-          key: ${{ matrix.key }}
-      - name: Inspect
-        working-directory: zwrt
-        run: |
-          echo "=== ${{ matrix.key }} ==="
-          for name in musl-fts-1.2.7 default-settings dbus-1.16.2 zlib-1.3.2; do
-            for d in build_dir/target-*/*$name*; do
-              [ -d "$d" ] || continue
-              echo "--- $d ---"
-              ls -l --time-style='+%F %T' "$d"/.prepared* "$d"/.configured* "$d/.built" 2>/dev/null | awk '{print $6,$7,$8}' | sort -k3
-            done
-          done
-          echo "built count total / newer than 2027-01-02 03:08 UTC:"
-          find build_dir/target-* build_dir/hostpkg -name .built -type f | wc -l
-          find build_dir/target-* build_dir/hostpkg -name .built -type f -newermt '2027-01-02 03:08:00 UTC' | wc -l
+    - uses: actions/checkout@v4
+    - name: Clone fxfall/ZWRT (master)
+      id: zwrt
+      env:
+        RUN_NUM: ${{ github.run_number }}
+      run: "# 用 partial clone（只拉 commit/tree，检出时再按需取 blob）拉当前 master。\n# 旧实现用 `git\
+        \ clone --depth=50` + 最近 49 个提交时间还原 mtime，但上游提交很多时\n# 50 提交窗口每次前移，原本落在窗口外的文件会从“提交时间”掉回\
+        \ 1970，或整窗口全部换新，\n# 导致 OpenWrt 的 find_md5（path + mtime）全变、所有包缓存失效重新全量编译。\n\
+        # 现在改为：\n#   1) 对比固定基线提交 88db977 的树对象（只需 tree，不下载 blob）；\n#   2) 与基线内容完全一致的文件，沿用当时缓存对应的\
+        \ mtime（179 个文件用提交时间，其余用 1）；\n#   3) 基线之后内容发生变化的新文件/改动文件，用 Git blob SHA 映射到\
+        \ 2000~2024 的固定 mtime，\n#      内容不变则跨 run 永远相同，内容一变 mtime 必变，从而只重编真正改动的包。\n\
+        # 基线映射在 ci/source-mtime-baseline.json；等缓存已经是新算法产物后可去掉基线对齐逻辑。\ngit clone --filter=blob:none\
+        \ --depth=50 --no-checkout -b master https://github.com/fxfall/ZWRT.git zwrt\n\
+        BASELINE_COMMIT=\"$(python3 -c 'import json; print(json.load(open(\"ci/source-mtime-baseline.json\"\
+        ))[\"baseline_commit\"])')\"\ngit -C zwrt fetch --filter=blob:none --depth=1\
+        \ origin \"${BASELINE_COMMIT}\" || true\ngit -C zwrt checkout -q master\n\
+        python3 - <<'PY_RESTORE_MTIME'\nimport json, os, subprocess\nrepo = \"zwrt\"\
+        \ncfg = json.load(open(\"ci/source-mtime-baseline.json\"))\nexplicit = cfg[\"\
+        explicit_mtimes\"]\nfallback = cfg[\"fallback_mtime\"]\nbaseline_commit =\
+        \ cfg[\"baseline_commit\"]\n# 内容哈希映射区间：2000-01-01 ~ 2024-12-31（全部早于缓存 stamp\
+        \ 时间，避免误判为新文件）\nHASH_BASE_MTIME = 946684800\nHASH_MTIME_SPAN = 788918400\n\
+        \ndef ls_tree_blobs(commit):\n    try:\n        out = subprocess.check_output(\n\
+        \            [\"git\", \"-C\", repo, \"ls-tree\", \"-r\", \"-z\", commit],\n\
+        \            stderr=subprocess.DEVNULL)\n    except subprocess.CalledProcessError:\n\
+        \        return None\n    blobs = {}\n    for ent in out.split(b\"\\0\"):\n\
+        \        if not ent:\n            continue\n        meta, path = ent.split(b\"\
+        \\t\", 1)\n        parts = meta.decode().split()\n        if len(parts) <\
+        \ 3 or parts[1] != \"blob\":\n            continue\n        blobs[path.decode(\"\
+        utf-8\", \"surrogateescape\")] = parts[2]\n    return blobs\n\nbaseline =\
+        \ ls_tree_blobs(baseline_commit)\nout = subprocess.check_output([\"git\",\
+        \ \"-C\", repo, \"ls-files\", \"-s\", \"-z\"])\nreused = changed = missing\
+        \ = 0\nfor ent in out.split(b\"\\0\"):\n    if not ent:\n        continue\n\
+        \    meta, path = ent.split(b\"\\t\", 1)\n    parts = meta.decode().split()\n\
+        \    if len(parts) < 3 or parts[2] != \"0\":\n        continue\n    blob =\
+        \ parts[1]\n    rel = path.decode(\"utf-8\", \"surrogateescape\")\n    if\
+        \ baseline is not None and baseline.get(rel) == blob:\n        mt = explicit.get(rel,\
+        \ fallback)\n        reused += 1\n    else:\n        mt = HASH_BASE_MTIME\
+        \ + (int(blob[:8], 16) % HASH_MTIME_SPAN)\n        changed += 1\n    try:\n\
+        \        os.utime(os.path.join(repo, rel), (mt, mt), follow_symlinks=False)\n\
+        \    except FileNotFoundError:\n        missing += 1\nprint(f\"[cache] 源码\
+        \ mtime：基线 {baseline_commit[:7]} 未变复用 {reused} 个，内容变化/新增 {changed} 个使用内容哈希\"\
+        \n      f\"（基线树={'可用' if baseline is not None else '不可用'}，缺失文件 {missing}）\"\
+        )\nPY_RESTORE_MTIME\n# tools/toolchain 源码树签名：SG350H / G7615 共用同一份工具链缓存，避免两个并发\
+        \ job 各存一份。\nTOOLCHAIN_SIG=$(git -C zwrt rev-parse HEAD:tools HEAD:toolchain\
+        \ | sha256sum | cut -c1-16)\necho \"toolchain_sig=${TOOLCHAIN_SIG}\" >> \"\
+        $GITHUB_OUTPUT\"\nSHA=$(git -C zwrt rev-parse --short HEAD)\nDATE=$(TZ='Asia/Shanghai'\
+        \ date +'%Y%m%d')\nDISPLAY=$(TZ='Asia/Shanghai' date +'%Y-%m-%d')\nREV=\"\
+        r${RUN_NUM}-${SHA}\"\n# getver.sh 的 try_version() 只读源码根的 version 文件，格式符合 fwupdate\
+        \ 的 parse_revision 正则\nprintf '%s\\n' \"${REV}\" > zwrt/version\necho \"[fwupdate]\
+        \ 固件 revision = ${REV}（写入 zwrt/version）\"\necho \"sha=${SHA}\" >> \"$GITHUB_OUTPUT\"\
+        \necho \"date=${DATE}\" >> \"$GITHUB_OUTPUT\"\necho \"display=${DISPLAY}\"\
+        \ >> \"$GITHUB_OUTPUT\"\necho \"rev=${REV}\" >> \"$GITHUB_OUTPUT\"\n"
+    - name: Restore r48 cache
+      uses: actions/cache/restore@v4
+      with:
+        path: 'zwrt/build_dir/target-*
+
+          zwrt/build_dir/hostpkg
+
+          zwrt/staging_dir/target-*
+
+          zwrt/staging_dir/hostpkg
+
+          '
+        key: zwrt-pkg-zx279132-53239125573-1
+    - name: Inspect prepared source mtimes
+      working-directory: zwrt
+      run: "set -x\nfor pkg in package/libs/musl-fts package/libs/openssl package/utils/util-linux\
+        \ package/libs/pcre2; do\n  echo \"=== $pkg ===\"\n  ls -ld \"$pkg\"\n  find\
+        \ \"$pkg\" -type f -printf '%TY-%Tm-%Td %TH:%TM:%TS %p\\n' | sort | tail -15\n\
+        \  d=$(ls -d build_dir/target-*/$(basename \"$pkg\")-* 2>/dev/null | head\
+        \ -1)\n  echo \"builddir=$d\"\n  [ -n \"$d\" ] && ls -l --time-style=full-iso\
+        \ \"$d\"/.prepared* \"$d\"/.configured* \"$d/.built\" \"$d/.dep_files\" 2>/dev/null\n\
+        done\npython3 - <<'PY_EOF'\nimport os,glob\nfor pkg in ['package/libs/musl-fts','package/libs/openssl','package/utils/util-linux','package/libs/pcre2']:\n\
+        \    pprep=glob.glob('build_dir/target-*/%s-*/.prepared_*' % os.path.basename(pkg))\n\
+        \    pprep=[p for p in pprep if not p.endswith('_check')]\n    if not pprep:\
+        \ continue\n    ts=os.stat(pprep[0]).st_mtime\n    newer=[]\n    for root,dirs,files\
+        \ in os.walk(pkg):\n        for f in files:\n            fp=os.path.join(root,f)\n\
+        \            if not os.path.islink(fp) and os.stat(fp).st_mtime>ts:\n    \
+        \            newer.append((os.stat(fp).st_mtime,fp))\n    newer.sort()\n \
+        \   print('NEWER',pkg,pprep[0], 'count', len(newer))\n    for t,f in newer[-10:]:\
+        \ print(' ',t,f)\nPY_EOF\n"
