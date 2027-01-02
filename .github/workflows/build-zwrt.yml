@@ -1,5 +1,5 @@
 name: Build ZWRT Firmware
-true:
+on:
   workflow_dispatch:
     inputs:
       devices:
