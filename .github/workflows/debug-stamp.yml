@@ -423,52 +423,52 @@ jobs:
       working-directory: zwrt
       run: 'set -x
 
-        echo "=== stamps zlib ==="
+        echo "=== zlib stamps before ==="
 
-        find build_dir -maxdepth 3 -path ''*zlib*'' -name ''.prepared*'' -o -path
-        ''*zlib*'' -name ''.configured*'' -o -path ''*zlib*'' -name ''.built*'' 2>/dev/null
-        | while read f; do stat -c ''%y %n'' "$f"; done | head -40
+        for f in build_dir/target-*/zlib-1.3.2/.prepared* build_dir/target-*/zlib-1.3.2/.configured*
+        build_dir/target-*/zlib-1.3.2/.built* staging_dir/target-*/stamp/.zlib_installed
+        staging_dir/target-*/stamp/.zlib-dev_installed; do [ -e "$f" ] && stat -c
+        ''%y %n'' "$f"; done || true
 
-        echo "=== stamps lua ==="
+        echo "=== zlib make ==="
 
-        find build_dir -maxdepth 3 -path ''*lua*'' \( -name ''.prepared*'' -o -name
-        ''.configured*'' -o -name ''.built*'' \) 2>/dev/null | while read f; do stat
-        -c ''%y %n'' "$f"; done | head -40
+        date -u
 
-        echo "=== dl ==="
+        make package/libs/zlib/compile -j1 V=s > /tmp/zlib-top.log 2>&1; echo rc:$?
 
-        ls -la --full-time dl/zlib*.tar* dl/lua*.tar* 2>/dev/null || true
+        grep -aE ''make\[|Applying|CC |AR |zlib|Nothing to be done|up to date'' /tmp/zlib-top.log
+        | head -80 || true
 
-        echo "=== sources ==="
+        wc -l /tmp/zlib-top.log
 
-        stat -c ''%y %n'' package/libs/zlib/Makefile package/utils/lua/Makefile package/utils/lua/host/Makefile
-        2>/dev/null || true
+        date -u
 
-        echo "=== zlib direct debug ==="
+        echo "=== zlib stamps after ==="
 
-        make -C package/libs/zlib -d V=s compile > /tmp/zlib-debug.log 2>&1 || true
+        for f in build_dir/target-*/zlib-1.3.2/.built* staging_dir/target-*/stamp/.zlib_installed;
+        do [ -e "$f" ] && stat -c ''%y %n'' "$f"; done || true
 
-        grep -aE ''newer than target|Must remake target|Applying|touch .*\.prepared|CC
-        '' /tmp/zlib-debug.log | head -60 || true
+        echo "=== lua target make ==="
 
-        tail -30 /tmp/zlib-debug.log | cut -c1-220 || true
+        before=$(stat -c ''%Y'' build_dir/target-*/lua-5.1.5/.built 2>/dev/null ||
+        echo 0)
 
-        echo "=== lua host direct debug ==="
+        make package/utils/lua/compile -j1 V=s > /tmp/lua-top.log 2>&1; echo rc:$?
 
-        make -C package/utils/lua -d V=s host-compile > /tmp/lua-debug.log 2>&1 ||
-        true
+        after=$(stat -c ''%Y'' build_dir/target-*/lua-5.1.5/.built 2>/dev/null ||
+        echo 0)
 
-        grep -aE ''newer than target|Must remake target|Applying|touch .*\.prepared|CC
-        '' /tmp/lua-debug.log | head -60 || true
+        echo "lua built before=$before after=$after"
 
-        tail -30 /tmp/lua-debug.log | cut -c1-220 || true
+        grep -aE ''make\[|Applying|CC |Nothing to be done|up to date'' /tmp/lua-top.log
+        | head -60 || true
 
-        echo "=== glib2 direct dry check ==="
+        echo "=== glib2 make ==="
 
-        make -C feeds/packages/libs/glib2 -d V=s compile > /tmp/glib2-debug.log 2>&1
-        || true
+        make feeds/packages/libs/glib2/compile -j1 V=s > /tmp/glib2-top.log 2>&1;
+        echo rc:$?
 
-        grep -aE ''newer than target|Must remake target|Applying|touch .*\.prepared|CC
-        '' /tmp/glib2-debug.log | head -60 || true
+        grep -aE ''make\[|Applying|CC |Nothing to be done|up to date'' /tmp/glib2-top.log
+        | head -60 || true
 
-        tail -20 /tmp/glib2-debug.log | cut -c1-220 || true'
+        wc -l /tmp/glib2-top.log'
