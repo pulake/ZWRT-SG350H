@@ -525,6 +525,10 @@ jobs:
         run: |
           make download -j8 || make -j1 download V=s
           find dl -size -1024c -exec rm -f {} \;
+          # 下载得到的源码包每次都会带当前 mtime，而 OpenWrt 把 dl 中的源码包作为
+          # STAMP_PREPARED 的前置依赖；时间戳变新会导致已缓存的所有包被判定需要重编。
+          # 内容与哈希校验不变，仅把下载文件的 mtime 回拨到固定旧时间，消除跨 run 差异。
+          find dl -type f -exec touch -d '2000-01-01 00:00:00 UTC' {} +
 
       - name: Patch upstream build issues (zte-pon-tools)
         working-directory: zwrt
